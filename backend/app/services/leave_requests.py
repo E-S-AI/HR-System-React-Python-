@@ -266,6 +266,16 @@ async def create_request(db: AsyncSession, user: User, data: LeaveRequestCreate)
                 f"من بدء العمل بالدولة، ويبدأ استحقاقه بتاريخ {eligible_from.isoformat()}",
             )
 
+    # فترة التجربة: لا إجازة إدارية قبل 3 أشهر من تاريخ المباشرة في الدولة (لكل الموظفين)
+    if lt.code == "ADMIN":
+        eligible_from = add_months(employee.state_start_date, 3)
+        if plan["start"] < eligible_from:
+            raise _bad(
+                422,
+                "لا يحق للموظف طلب إجازة إدارية قبل إتمام 3 أشهر من تاريخ المباشرة "
+                f"في الدولة، ويبدأ استحقاقه بتاريخ {eligible_from.isoformat()}",
+            )
+
     tz = local_tz()
     now_local = datetime.now(tz)
     now_utc = utcnow()

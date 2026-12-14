@@ -127,6 +127,7 @@ async def logs(
 @router.get("/{request_id}/paper")
 async def download_paper(
     request_id: int,
+    inline: bool = Query(False, description="true لعرض الملف داخل المتصفح"),
     db: AsyncSession = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
@@ -140,6 +141,7 @@ async def download_paper(
         path,
         media_type=PAPER_TYPES.get(path.suffix.lower(), "application/octet-stream"),
         filename=f"leave_{req.id}{path.suffix}",
+        content_disposition_type="inline" if inline else "attachment",
     )
 
 

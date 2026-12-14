@@ -3,6 +3,7 @@ from datetime import date
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi.responses import Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -198,3 +199,73 @@ async def list_sync_logs(
         q = q.where(AttendanceSyncLog.device_id == device_id)
     rows = await db.scalars(q)
     return rows.all()
+
+
+# ---------------------------------------------------------------------------
+# REPORT EXPORTS
+# ---------------------------------------------------------------------------
+
+@router.get("/report.xlsx")
+async def attendance_report(
+    date_from: date = Query(...),
+    date_to: date = Query(...),
+    governorate_code: str | None = Query(default=None),
+    org_unit_id: int | None = Query(default=None),
+    employee_id: int | None = Query(default=None),
+    status: str | None = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+    _: User = Depends(hr_or_admin),
+):
+    content = await svc.build_attendance_report(
+        db, date_from, date_to, governorate_code, org_unit_id, employee_id, status
+    )
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": f"attachment; filename=attendance_{date_from}_{date_to}.xlsx"
+        },
+    )
+
+
+@router.get("/reports/violations.xlsx")
+async def attendance_violations_report(
+    date_from: date = Query(...),
+    date_to: date = Query(...),
+    governorate_code: str | None = Query(default=None),
+    org_unit_id: int | None = Query(default=None),
+    employee_id: int | None = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+    _: User = Depends(hr_or_admin),
+):
+    content = await svc.build_violations_report(
+        db,
+        date_from=date_from,
+        date_to=date_to,
+        governorate_code=governorate_code,
+        org_unit_id=org_unit_id,
+        employee_id=employee_id,
+    )
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": (
+                f"attachment; filename=attendance_violations_{date_from}_{date_to}.xlsx"
+            )
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
+# 72H NO-PUNCH ALERT
+# ---------------------------------------------------------------------------
+
+@router.get("/alerts/no-punch-72h")
+async def no_punch_72h_alert(
+    governorate_code: str | None = Query(default=None),
+    org_unit_id: int | None = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+    _: User = Depends(hr_or_admin),
+):
+    return await svc.no_punch_72h(db, governorate_code, org_unit_id)

@@ -1,0 +1,38 @@
+﻿@import "tailwindcss";
+
+:root {
+  --moad-green-950: #061f18;
+  --moad-green-900: #0b2e25;
+  --moad-green-800: #114235;
+  --moad-green-700: #175646;
+  --moad-gold-600: #9e824c;
+  --moad-gold-500: #bba168;
+  --moad-gold-400: #ceb682;
+  --moad-gold-100: #f4efe2;
+  --moad-bg: #f8f7f3;
+}
+
+@layer base {
+  body {
+    font-family: 'Cairo', sans-serif;
+    direction: rtl;
+    background-color: var(--moad-bg);
+    color: var(--moad-green-900);
+  }
+}
+
+/* شريط تمرير متناسق مع هوية الوزارة */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #f1efe9;
+}
+::-webkit-scrollbar-thumb {
+  background: #bba168;
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #9e824c;
+}

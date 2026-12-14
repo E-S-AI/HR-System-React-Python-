@@ -29,6 +29,7 @@ class EmployeeQualification(Base):
         Boolean, server_default=text("false")
     )
     notes: Mapped[str | None] = mapped_column(Text)
+    certificate_pdf_path: Mapped[str | None] = mapped_column(String(500))
     created_by_user_id: Mapped[int | None] = mapped_column(
         BigInteger, ForeignKey("users.id")
     )
@@ -49,6 +50,7 @@ class EmployeeTraining(Base):
     course_date: Mapped[str | None] = mapped_column(String(50))
     duration_text: Mapped[str | None] = mapped_column(String(100))
     notes: Mapped[str | None] = mapped_column(Text)
+    certificate_pdf_path: Mapped[str | None] = mapped_column(String(500))
     created_by_user_id: Mapped[int | None] = mapped_column(
         BigInteger, ForeignKey("users.id")
     )

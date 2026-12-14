@@ -127,6 +127,7 @@ class AssignmentRead(BaseModel):
     decision_number: str | None
     is_current: bool
     notes: str | None
+    has_decision_pdf: bool = False
     created_by_hr_id: int
     created_at: datetime
 
@@ -134,3 +135,19 @@ class AssignmentRead(BaseModel):
     def fill_label(self):
         self.action_type_label_ar = label_for(self.action_type, ASSIGNMENT_ACTION_LABELS_AR)
         return self
+
+    @model_validator(mode="before")
+    @classmethod
+    def derive_has_pdf(cls, data):
+        if not isinstance(data, dict):
+            path = getattr(data, "decision_pdf_path", None)
+            return {
+                k: getattr(data, k)
+                for k in (
+                    "id", "employee_id", "sequence_number", "action_type",
+                    "start_date", "end_date", "duration_text",
+                    "assigned_position_or_unit", "decision_number", "is_current",
+                    "notes", "created_by_hr_id", "created_at",
+                )
+            } | {"has_decision_pdf": bool(path)}
+        return data

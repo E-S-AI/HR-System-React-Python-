@@ -14,7 +14,12 @@ from app.models import (
     User,
 )
 from app.schemas.leave_balance import BalanceRead
-from app.services.leave_calc import completed_years, pick_tier, service_years_decimal
+from app.services.leave_calc import (
+    completed_years,
+    entitlement_days,
+    pick_tier,
+    service_years_decimal,
+)
 from app.services.scope import get_scope
 from app.services.work_schedules import schedule_on
 
@@ -139,6 +144,7 @@ async def grant_year(
             tier = pick_tier(tiers, completed_years(start, ref))
             if tier is None:
                 raise HTTPException(status_code=409, detail="شرائح الخدمة لا تغطي كل المدد")
+            days = entitlement_days(start, year, tier.entitled_days)
             values.append(
                 {
                     "employee_id": emp_id,
@@ -146,7 +152,7 @@ async def grant_year(
                     "year": year,
                     "service_years_snapshot": service_years_decimal(start, ref),
                     "minutes_per_day": mpd,
-                    "entitled_minutes": tier.entitled_days * mpd,
+                    "entitled_minutes": int(round(days * mpd)),
                 }
             )
         inserted = (
@@ -210,7 +216,7 @@ async def recalculate(
     tier = pick_tier(tiers, completed_years(employee.state_start_date, ref))
     if tier is None:
         raise HTTPException(status_code=409, detail="شرائح الخدمة لا تغطي هذه المدة")
-    expected = tier.entitled_days * balance.minutes_per_day
+    expected = int(round(entitlement_days(employee.state_start_date, year, tier.entitled_days) * balance.minutes_per_day))
     granted = await db.scalar(
         select(func.coalesce(func.sum(LeaveTransaction.delta_minutes), 0)).where(
             LeaveTransaction.balance_id == balance.id,
@@ -293,7 +299,7 @@ async def recalc_balances_from_year(
         tier = pick_tier(tiers, completed_years(employee.state_start_date, ref))
         if tier is None:
             raise HTTPException(status_code=409, detail="شرائح الخدمة لا تغطي هذه المدة")
-        expected = tier.entitled_days * b.minutes_per_day
+        expected = int(round(entitlement_days(employee.state_start_date, b.year, tier.entitled_days) * b.minutes_per_day))
         granted = await db.scalar(
             select(func.coalesce(func.sum(LeaveTransaction.delta_minutes), 0)).where(
                 LeaveTransaction.balance_id == b.id,

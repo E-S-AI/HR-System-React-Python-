@@ -1,4 +1,3 @@
-import asyncio
 from typing import Literal
 
 from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile
@@ -10,9 +9,8 @@ from app.core.database import get_db
 from app.models import ImportJob, User
 from app.schemas.imports import ImportErrorRead, ImportJobRead, ImportPreview
 from app.services import imports as svc
-from app.services.employee_import import build_template
+from app.services.employee_import import build_template_csv, build_template_with_org
 from app.services.users import is_admin
-from app.services.employee_import import build_template, build_template_csv
 
 router = APIRouter(prefix="/imports", tags=["imports"])
 
@@ -30,7 +28,9 @@ def _xlsx(data: bytes, filename: str) -> Response:
 
 @router.get("/employees/template")
 async def employees_template(
-    format: Literal["xlsx", "csv"] = "xlsx", _: User = Depends(hr_or_admin)
+    format: Literal["xlsx", "csv"] = "xlsx",
+    db: AsyncSession = Depends(get_db),
+    _: User = Depends(hr_or_admin),
 ):
     if format == "csv":
         return Response(
@@ -38,8 +38,8 @@ async def employees_template(
             media_type="text/csv; charset=utf-8",
             headers={"Content-Disposition": 'attachment; filename="employees_template.csv"'},
         )
-    return _xlsx(await asyncio.to_thread(build_template), "employees_template.xlsx")
-
+    content = await build_template_with_org(db)
+    return _xlsx(content, "employees_template.xlsx")
 
 
 @router.post("/employees", response_model=ImportPreview, status_code=201)

@@ -1,16 +1,16 @@
 """
 Attendance service: Excel/CSV import, Arabic name matching, daily evaluation engine,
-BIOMETRIC_DEDUCT transaction creation.
+BIOMETRIC_DEDUCT transaction creation, and attendance/violations Excel reports.
 """
 from __future__ import annotations
 
 import hashlib
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import NamedTuple
 
 from fastapi import HTTPException
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.text import norm_search, to_ascii_digits
@@ -20,15 +20,16 @@ from app.models import (
     LeaveRequest,
     LeaveTransaction,
     LeaveType,
+    OrgUnit,
     PublicHoliday,
     User,
     WorkSchedule,
 )
 from app.models.attendance import AttendanceRecord, AttendanceSyncLog, BiometricDevice
-from app.services.excel_utils import read_table, norm_text, to_text, to_date, clean_cell
+from app.services.excel_utils import clean_cell, norm_text, read_table, to_date, to_text
 from app.services.work_schedules import schedule_on
 
-# Weekend in Yemen: Friday + Saturday
+# Weekend: Friday + Saturday
 _WEEKEND_DAYS = {4, 5}  # weekday() 4=Friday, 5=Saturday
 
 # Column name aliases for the 7 platform columns (Arabic headers)
@@ -50,6 +51,7 @@ _COL_ALIASES: dict[str, str] = {
     "المديرية": "platform_directorate",
     "الوحدة": "platform_directorate",
 }
+
 
 # ---------------------------------------------------------------------------
 # helpers
@@ -101,7 +103,7 @@ class ImportOutcome(NamedTuple):
 
 
 # ---------------------------------------------------------------------------
-# Arabic name matching
+# Arabic name matching & pure day calculation
 # ---------------------------------------------------------------------------
 
 class DayDecision(NamedTuple):
@@ -149,7 +151,9 @@ def compute_day(
 
     gross = (late_min if is_late else 0) + (early_min if is_early else 0)
 
-    if first_in is None or last_out is None:
+    if first_in is None and last_out is None:
+        status = "ABSENT"
+    elif first_in is None or last_out is None:
         # a single punch cannot prove lateness/early leave: needs review, no auto-charge
         status = "MISSING_PUNCH"
     elif is_late and is_early:
@@ -161,7 +165,7 @@ def compute_day(
     else:
         status = "PRESENT"
 
-    if status == "MISSING_PUNCH":
+    if status in ("ABSENT", "MISSING_PUNCH"):
         gross = 0
 
     return DayDecision(late_min, early_min, is_late, is_early, gross, status)
@@ -192,7 +196,6 @@ async def find_employee_by_name(
     words = norm_search(name).split()
     if not words:
         return None
-    # Pull terminations are represented in employment_status; we only exclude them.
     rows = (
         await db.scalars(
             select(Employee).where(
@@ -223,7 +226,11 @@ async def list_devices(db: AsyncSession) -> list[BiometricDevice]:
 
 
 async def create_device(
-    db: AsyncSession, actor: User, device_name: str, platform_url: str | None, org_unit_id: int | None
+    db: AsyncSession,
+    actor: User,
+    device_name: str,
+    platform_url: str | None,
+    org_unit_id: int | None,
 ) -> BiometricDevice:
     device = BiometricDevice(
         device_name=device_name,
@@ -300,9 +307,7 @@ async def import_attendance_file(
         await db.commit()
         raise HTTPException(status_code=422, detail=detail)
 
-    # pre-load biometric_code -> employee mapping
     bio_cache: dict[str, Employee | None] = {}
-    # pre-load name -> employee for unmapped
     name_cache: dict[str, Employee | None] = {}
 
     records_fetched = 0
@@ -310,7 +315,7 @@ async def import_attendance_file(
     records_duplicated = 0
     unmapped: list[dict] = []
     errors: list[dict] = []
-    dates_to_evaluate: set[tuple[int, date]] = set()  # (employee_id, date)
+    dates_to_evaluate: set[tuple[int, date]] = set()
 
     for row_num, raw_values in rows:
         records_fetched += 1
@@ -318,7 +323,6 @@ async def import_attendance_file(
         for col_idx, field in col_map.items():
             row[field] = raw_values[col_idx] if col_idx < len(raw_values) else None
 
-        # parse required fields
         try:
             bio_id = to_ascii_digits(str(to_text(row.get("biometric_user_id")) or "").strip())
             if not bio_id:
@@ -336,7 +340,6 @@ async def import_attendance_file(
         platform_directorate = to_text(row.get("platform_directorate"))
         bio_name = to_text(row.get("biometric_employee_name"))
 
-        # resolve employee
         if bio_id not in bio_cache:
             bio_cache[bio_id] = await find_employee_by_biometric_id(db, bio_id)
         employee: Employee | None = bio_cache[bio_id]
@@ -348,7 +351,6 @@ async def import_attendance_file(
             if employee is not None:
                 bio_cache[bio_id] = employee
 
-        # check for existing record (upsert logic)
         existing = await db.scalar(
             select(AttendanceRecord).where(
                 AttendanceRecord.biometric_user_id == bio_id,
@@ -358,7 +360,6 @@ async def import_attendance_file(
 
         if existing is not None:
             records_duplicated += 1
-            # update platform fields in case the file has corrections
             existing.biometric_employee_name = bio_name
             existing.first_in = first_in
             existing.last_out = last_out
@@ -409,7 +410,6 @@ async def import_attendance_file(
 
     await db.commit()
 
-    # evaluate attendance for every resolved (employee, date) pair
     for emp_id, att_date in dates_to_evaluate:
         await evaluate_attendance(db, emp_id, att_date)
 
@@ -421,7 +421,15 @@ async def import_attendance_file(
 # ---------------------------------------------------------------------------
 
 LATE_CUTOFF = time(8, 20)
-EARLY_LEAVE_CUTOFF_SHORT = time(14, 40)   # standard short day
+EARLY_LEAVE_CUTOFF_SHORT = time(14, 40)   # fallback when no WorkSchedule exists
+
+
+def _on_duty_clause():
+    """يشمل فقط الموظفين الذين حالتهم على رأس عمله / عملها (بهمزة أو بدون همزة)."""
+    return or_(
+        Employee.employment_status.is_(None),
+        Employee.employment_status == "على رأس عمله",
+    )
 
 
 async def _is_holiday(db: AsyncSession, d: date) -> bool:
@@ -484,14 +492,15 @@ async def evaluate_attendance(
     """
     Core deduction engine for one (employee, date):
 
-    1. Weekend or public holiday → 0 deduction, status set.
-    2. Approved full-day MISSION/LEAVE → 0 deduction, link leave request.
-    3. Compute raw late_minutes and early_leave_minutes from first_in/last_out
+    1. Biometric-exempt employee -> 0 deduction, status PRESENT.
+    2. Weekend or public holiday -> 0 deduction, status set.
+    3. Approved full-day MISSION/LEAVE -> 0 deduction, link leave request.
+    4. Compute raw late_minutes and early_leave_minutes from first_in/last_out
        against the active WorkSchedule cutoffs.
-    4. Subtract approved HOURLY leave on the same day (avoid double deduction).
-    5. If net charged minutes > 0, write / update a BIOMETRIC_DEDUCT transaction
+    5. Subtract approved HOURLY leave on the same day (avoid double deduction).
+    6. If net charged minutes > 0, write / update a BIOMETRIC_DEDUCT transaction
        in leave_transactions (against ADMIN leave balance).
-    6. If a previous BIOMETRIC_DEDUCT exists and new net is 0, remove it.
+    7. If a previous BIOMETRIC_DEDUCT exists and new net is 0, remove it.
     """
     rec = await db.scalar(
         select(AttendanceRecord)
@@ -506,6 +515,21 @@ async def evaluate_attendance(
 
     employee = await db.get(Employee, employee_id)
     if employee is None:
+        return rec
+
+    # ---- biometric exempt employee ----
+    if employee.is_biometric_exempt:
+        rec.final_system_status = "PRESENT"
+        rec.late_minutes = 0
+        rec.early_leave_minutes = 0
+        rec.is_late_beyond_cutoff = False
+        rec.is_early_leave_beyond_cutoff = False
+        rec.hourly_leave_minutes_charged = 0
+        rec.counted_as_hourly_leave = False
+        if not rec.review_notes:
+            rec.review_notes = employee.biometric_exempt_reason or "معفى من البصمة"
+        await _remove_biometric_deduct(db, rec.id)
+        await db.commit()
         return rec
 
     # ---- weekend ----
@@ -537,7 +561,6 @@ async def evaluate_attendance(
     # ---- approved full-day leave ----
     full_day = await _approved_full_day_leave(db, employee_id, att_date)
     if full_day is not None:
-        # Determine mission vs leave
         lt = await db.get(LeaveType, full_day.leave_type_id)
         status = "ON_MISSION" if (lt and lt.code == "MISSION") else "ON_LEAVE"
         rec.final_system_status = status
@@ -605,14 +628,15 @@ async def evaluate_attendance(
 async def _remove_biometric_deduct(db: AsyncSession, att_record_id: int) -> None:
     """Remove an existing BIOMETRIC_DEDUCT transaction linked to this record, if any."""
     tx = await db.scalar(
-        select(LeaveTransaction).where(
+        select(LeaveTransaction)
+        .where(
             LeaveTransaction.attendance_record_id == att_record_id,
             LeaveTransaction.transaction_type == "BIOMETRIC_DEDUCT",
-        ).with_for_update()
+        )
+        .with_for_update()
     )
     if tx is None:
         return
-    # reverse balance used_minutes
     balance = await db.scalar(
         select(LeaveBalance)
         .where(LeaveBalance.id == tx.balance_id)
@@ -634,7 +658,7 @@ async def _upsert_biometric_deduct(
     year = att_date.year
     admin_type = await _admin_leave_type(db)
     if admin_type is None:
-        return  # no admin leave type configured; skip silently
+        return
 
     balance = await db.scalar(
         select(LeaveBalance)
@@ -646,17 +670,18 @@ async def _upsert_biometric_deduct(
         .with_for_update()
     )
     if balance is None:
-        return  # no balance for this year; skip
+        return
 
     existing_tx = await db.scalar(
-        select(LeaveTransaction).where(
+        select(LeaveTransaction)
+        .where(
             LeaveTransaction.attendance_record_id == rec.id,
             LeaveTransaction.transaction_type == "BIOMETRIC_DEDUCT",
-        ).with_for_update()
+        )
+        .with_for_update()
     )
 
     if existing_tx is not None:
-        # reverse old delta, then apply new
         old_delta = existing_tx.delta_minutes  # negative
         balance.used_minutes = max(0, balance.used_minutes + old_delta)
         existing_tx.delta_minutes = -net_charged
@@ -755,3 +780,526 @@ async def review_record(
     await db.commit()
     await db.refresh(rec)
     return rec
+
+
+# ---------------------------------------------------------------------------
+# REPORT EXPORTS & 72H NO-PUNCH ALERT
+# ---------------------------------------------------------------------------
+
+_STATUS_AR = {
+    "PRESENT": "حضور",
+    "LATE": "تأخير",
+    "EARLY_LEAVE": "انصراف مبكر",
+    "LATE_AND_EARLY": "تأخير وانصراف مبكر",
+    "ON_LEAVE": "إجازة",
+    "ON_MISSION": "مهمة",
+    "OFFICIAL_HOLIDAY": "عطلة رسمية",
+    "WEEKEND": "عطلة نهاية الأسبوع",
+    "ABSENT": "غياب",
+    "MISSING_PUNCH": "بصمة ناقصة",
+    "UNMAPPED_USER": "مستخدم غير مرتبط",
+}
+
+_PENDING_LEAVE_AR = {
+    "AWAITING_PAPER": "يوجد طلب إجازة بانتظار المرفق الورقي",
+    "PENDING_HR_APPROVAL": "يوجد طلب إجازة بانتظار موافقة HR",
+}
+
+
+async def build_attendance_report(
+    db: AsyncSession,
+    date_from: date,
+    date_to: date,
+    governorate_code: str | None = None,
+    org_unit_id: int | None = None,
+    employee_id: int | None = None,
+    status: str | None = None,
+) -> bytes:
+    from openpyxl import Workbook
+    from openpyxl.styles import Font
+
+    from app.services.excel_utils import put_cell, workbook_bytes
+
+    q = (
+        select(AttendanceRecord, Employee)
+        .join(Employee, Employee.id == AttendanceRecord.employee_id)
+        .where(
+            AttendanceRecord.attendance_date >= date_from,
+            AttendanceRecord.attendance_date <= date_to,
+        )
+    )
+    if governorate_code:
+        q = q.where(Employee.governorate_code == governorate_code)
+    if org_unit_id is not None:
+        q = q.where(Employee.org_unit_id == org_unit_id)
+    if employee_id is not None:
+        q = q.where(Employee.id == employee_id)
+    if status:
+        q = q.where(AttendanceRecord.final_system_status == status)
+    rows = (
+        await db.execute(
+            q.order_by(AttendanceRecord.attendance_date, Employee.full_name_spaced)
+        )
+    ).all()
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "تقرير الحضور"
+    ws.sheet_view.rightToLeft = True
+    headers = [
+        "الكود", "اسم الموظف", "الرقم الوطني", "التاريخ", "أول دخول", "آخر خروج",
+        "الحالة", "تأخير (دقيقة)", "انصراف مبكر (دقيقة)", "رصيد البصمة",
+    ]
+    for col, h in enumerate(headers, start=1):
+        put_cell(ws, 1, col, h).font = Font(bold=True)
+
+    present = absent = late_cnt = 0
+    total_late = total_early = 0
+    for idx, (rec, emp) in enumerate(rows, start=2):
+        status_label = _STATUS_AR.get(rec.final_system_status or "", rec.final_system_status or "")
+        if rec.final_system_status in ("PRESENT", "LATE", "EARLY_LEAVE", "LATE_AND_EARLY"):
+            present += 1
+        if rec.final_system_status == "ABSENT":
+            absent += 1
+        if rec.late_minutes > 0:
+            late_cnt += 1
+            total_late += rec.late_minutes
+        total_early += rec.early_leave_minutes
+        put_cell(ws, idx, 1, emp.employee_code)
+        put_cell(ws, idx, 2, emp.full_name_spaced)
+        put_cell(ws, idx, 3, emp.national_id)
+        put_cell(ws, idx, 4, rec.attendance_date.isoformat())
+        put_cell(ws, idx, 5, rec.first_in.strftime("%H:%M") if rec.first_in else "")
+        put_cell(ws, idx, 6, rec.last_out.strftime("%H:%M") if rec.last_out else "")
+        put_cell(ws, idx, 7, status_label)
+        put_cell(ws, idx, 8, rec.late_minutes)
+        put_cell(ws, idx, 9, rec.early_leave_minutes)
+        put_cell(ws, idx, 10, rec.final_system_status or "")
+
+    summary = wb.create_sheet("الملخص")
+    summary.sheet_view.rightToLeft = True
+    items = [
+        ("الفترة", f"{date_from.isoformat()} — {date_to.isoformat()}"),
+        ("إجمالي السجلات", len(rows)),
+        ("أيام حضور", present),
+        ("أيام غياب", absent),
+        ("مرات التأخير", late_cnt),
+        ("إجمالي دقائق التأخير", total_late),
+        ("إجمالي دقائق الانصراف المبكر", total_early),
+    ]
+    for i, (k, v) in enumerate(items, start=1):
+        summary.cell(row=i, column=1, value=k).font = Font(bold=True)
+        summary.cell(row=i, column=2, value=v)
+    return workbook_bytes(wb)
+
+
+async def build_violations_report(
+    db: AsyncSession,
+    date_from: date,
+    date_to: date,
+    governorate_code: str | None = None,
+    org_unit_id: int | None = None,
+    employee_id: int | None = None,
+) -> bytes:
+    """
+    يبني ملف Excel للمخالفات (الغياب غير المبرر، التأخير الصباحي، الانصراف المبكر)
+    مقسّماً إلى 4 أوراق للموظفين على رأس عملهم وغير المعفيين من البصمة،
+    مع استبعاد العطل الرسمية والأسبوعية والإجازات المعتمدة.
+    """
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill
+
+    from app.services.excel_utils import put_cell, workbook_bytes
+
+    if date_from > date_to:
+        raise HTTPException(status_code=422, detail="تاريخ البداية يجب أن يسبق تاريخ النهاية")
+    if (date_to - date_from).days > 366:
+        raise HTTPException(status_code=422, detail="الحد الأقصى لفترة التقرير هو سنة واحدة")
+
+    # 1) الموظفون على رأس عملهم وغير المعفيين من البصمة ضمن الفلاتر
+    emp_q = select(Employee).where(
+        Employee.state_start_date <= date_to,
+        or_(Employee.termination_date.is_(None), Employee.termination_date >= date_from),
+        _on_duty_clause(),
+        Employee.is_biometric_exempt.is_(False),
+    )
+    if governorate_code:
+        emp_q = emp_q.where(Employee.governorate_code == governorate_code)
+    if org_unit_id is not None:
+        emp_q = emp_q.where(Employee.org_unit_id == org_unit_id)
+    if employee_id is not None:
+        emp_q = emp_q.where(Employee.id == employee_id)
+    employees = list((await db.scalars(emp_q.order_by(Employee.full_name_spaced))).all())
+    emp_ids = [e.id for e in employees]
+
+    org_names: dict[int, str] = {
+        u.id: u.name_ar for u in (await db.scalars(select(OrgUnit))).all()
+    }
+
+    # 2) العطل الرسمية وأيام العمل الفعلية
+    holidays: set[date] = set(
+        (
+            await db.scalars(
+                select(PublicHoliday.holiday_date).where(
+                    PublicHoliday.holiday_date >= date_from,
+                    PublicHoliday.holiday_date <= date_to,
+                )
+            )
+        ).all()
+    )
+    absence_cutoff = min(date_to, date.today())
+    working_days: list[date] = []
+    cur = date_from
+    while cur <= date_to:
+        if cur.weekday() not in _WEEKEND_DAYS and cur not in holidays:
+            working_days.append(cur)
+        cur += timedelta(days=1)
+
+    # 3) سجلات البصمة وخصوماتها والإجازات المتقاطعة مع الفترة
+    rec_map: dict[tuple[int, date], AttendanceRecord] = {}
+    deduct_by_rec: dict[int, int] = {}
+    approved_full: set[tuple[int, date]] = set()
+    pending_full: dict[tuple[int, date], str] = {}
+
+    if emp_ids:
+        recs = (
+            await db.scalars(
+                select(AttendanceRecord).where(
+                    AttendanceRecord.employee_id.in_(emp_ids),
+                    AttendanceRecord.attendance_date >= date_from,
+                    AttendanceRecord.attendance_date <= date_to,
+                )
+            )
+        ).all()
+        rec_ids: list[int] = []
+        for r in recs:
+            rec_map[(r.employee_id, r.attendance_date)] = r
+            rec_ids.append(r.id)
+
+        if rec_ids:
+            txs = (
+                await db.scalars(
+                    select(LeaveTransaction).where(
+                        LeaveTransaction.attendance_record_id.in_(rec_ids),
+                        LeaveTransaction.transaction_type == "BIOMETRIC_DEDUCT",
+                    )
+                )
+            ).all()
+            for tx in txs:
+                if tx.attendance_record_id is not None:
+                    deduct_by_rec[tx.attendance_record_id] = (
+                        deduct_by_rec.get(tx.attendance_record_id, 0) + abs(tx.delta_minutes)
+                    )
+
+        leaves = (
+            await db.execute(
+                select(LeaveRequest, LeaveType.code)
+                .join(LeaveType, LeaveType.id == LeaveRequest.leave_type_id)
+                .where(
+                    LeaveRequest.employee_id.in_(emp_ids),
+                    LeaveRequest.status.in_(
+                        ("APPROVED", "AWAITING_PAPER", "PENDING_HR_APPROVAL")
+                    ),
+                    LeaveRequest.start_date <= date_to,
+                    LeaveRequest.end_date >= date_from,
+                )
+            )
+        ).all()
+        for lr, lt_code in leaves:
+            if lt_code == "HOURLY":
+                continue
+            d_s = max(lr.start_date, date_from)
+            d_e = min(lr.end_date, date_to)
+            d_cur = d_s
+            while d_cur <= d_e:
+                if lr.status == "APPROVED":
+                    approved_full.add((lr.employee_id, d_cur))
+                else:
+                    pending_full.setdefault(
+                        (lr.employee_id, d_cur), _PENDING_LEAVE_AR.get(lr.status, lr.status)
+                    )
+                d_cur += timedelta(days=1)
+
+    # 4) تجميع المخالفات الثلاث والملخص
+    absences_rows: list[list] = []
+    late_rows: list[list] = []
+    early_rows: list[list] = []
+    summary_rows: list[list] = []
+
+    for emp in employees:
+        unit_name = org_names.get(emp.org_unit_id, "") if emp.org_unit_id else ""
+        emp_abs = emp_late_cnt = emp_late_min = emp_early_cnt = emp_early_min = 0
+        emp_missing = emp_deducted = 0
+
+        for d in working_days:
+            if emp.state_start_date and d < emp.state_start_date:
+                continue
+            if emp.termination_date and d > emp.termination_date:
+                continue
+
+            rec = rec_map.get((emp.id, d))
+            if rec is None:
+                if d <= absence_cutoff and (emp.id, d) not in approved_full:
+                    emp_abs += 1
+                    note = pending_full.get((emp.id, d), "لا يوجد سجل بصمة ولا إجازة معتمدة")
+                    absences_rows.append([
+                        emp.employee_code or "",
+                        emp.full_name_spaced,
+                        emp.national_id or "",
+                        unit_name,
+                        d.isoformat(),
+                        "غياب غير مبرر (بلا سجل بصمة)",
+                        note,
+                    ])
+                continue
+
+            st = rec.final_system_status or ""
+            day_deduct = deduct_by_rec.get(rec.id, 0)
+            emp_deducted += day_deduct
+
+            is_unjustified_absent = st == "ABSENT" or (
+                rec.first_in is None
+                and rec.last_out is None
+                and st not in ("ON_LEAVE", "ON_MISSION", "OFFICIAL_HOLIDAY", "WEEKEND", "PRESENT")
+                and (emp.id, d) not in approved_full
+            )
+            if is_unjustified_absent:
+                emp_abs += 1
+                note = rec.review_notes or pending_full.get(
+                    (emp.id, d), "سجل بصمة بدون دخول أو خروج"
+                )
+                absences_rows.append([
+                    emp.employee_code or "",
+                    emp.full_name_spaced,
+                    emp.national_id or "",
+                    unit_name,
+                    d.isoformat(),
+                    _STATUS_AR.get(st, "غياب غير مبرر"),
+                    note,
+                ])
+                continue
+
+            if st == "MISSING_PUNCH":
+                emp_missing += 1
+
+            if rec.is_late_beyond_cutoff or st in ("LATE", "LATE_AND_EARLY"):
+                late_min = rec.late_minutes or 0
+                emp_late_cnt += 1
+                emp_late_min += late_min
+                late_rows.append([
+                    emp.employee_code or "",
+                    emp.full_name_spaced,
+                    emp.national_id or "",
+                    unit_name,
+                    d.isoformat(),
+                    rec.first_in.strftime("%H:%M") if rec.first_in else "",
+                    late_min,
+                    rec.hourly_leave_minutes_charged or 0,
+                    day_deduct,
+                    _STATUS_AR.get(st, st),
+                    rec.review_notes or "",
+                ])
+
+            if rec.is_early_leave_beyond_cutoff or st in ("EARLY_LEAVE", "LATE_AND_EARLY"):
+                early_min = rec.early_leave_minutes or 0
+                emp_early_cnt += 1
+                emp_early_min += early_min
+                early_rows.append([
+                    emp.employee_code or "",
+                    emp.full_name_spaced,
+                    emp.national_id or "",
+                    unit_name,
+                    d.isoformat(),
+                    rec.last_out.strftime("%H:%M") if rec.last_out else "",
+                    early_min,
+                    rec.hourly_leave_minutes_charged or 0,
+                    day_deduct,
+                    _STATUS_AR.get(st, st),
+                    rec.review_notes or "",
+                ])
+
+        if emp_abs or emp_late_cnt or emp_early_cnt or emp_missing:
+            summary_rows.append([
+                emp.employee_code or "",
+                emp.full_name_spaced,
+                emp.national_id or "",
+                unit_name,
+                emp_abs,
+                emp_late_cnt,
+                emp_late_min,
+                emp_early_cnt,
+                emp_early_min,
+                emp_missing,
+                emp_deducted,
+            ])
+
+    # 5) بناء ملف Excel بالأوراق الأربع
+    wb = Workbook()
+    header_fill = PatternFill(start_color="0B2E25", end_color="0B2E25", fill_type="solid")
+    header_font = Font(bold=True, color="CEB682")
+
+    def fill_sheet(ws, title: str, headers: list[str], data_rows: list[list]) -> None:
+        ws.title = title
+        ws.sheet_view.rightToLeft = True
+        for col, h in enumerate(headers, start=1):
+            c = put_cell(ws, 1, col, h)
+            c.font = header_font
+            c.fill = header_fill
+            ws.column_dimensions[c.column_letter].width = 22
+        for r_idx, vals in enumerate(data_rows, start=2):
+            for c_idx, v in enumerate(vals, start=1):
+                put_cell(ws, r_idx, c_idx, v)
+
+    fill_sheet(
+        wb.active,
+        "ملخص المخالفات",
+        [
+            "الكود",
+            "اسم الموظف",
+            "الرقم الوطني",
+            "الوحدة التنظيمية",
+            "أيام الغياب غير المبرر",
+            "مرات التأخير",
+            "مجموع دقائق التأخير",
+            "مرات الانصراف المبكر",
+            "مجموع دقائق الانصراف المبكر",
+            "بصمات ناقصة (للمراجعة)",
+            "إجمالي الدقائق المخصومة من الرصيد",
+        ],
+        summary_rows,
+    )
+    fill_sheet(
+        wb.create_sheet(),
+        "الغيابات غير المبررة",
+        ["الكود", "اسم الموظف", "الرقم الوطني", "الوحدة التنظيمية", "التاريخ", "الحالة", "ملاحظات"],
+        absences_rows,
+    )
+    fill_sheet(
+        wb.create_sheet(),
+        "التأخير الصباحي",
+        [
+            "الكود",
+            "اسم الموظف",
+            "الرقم الوطني",
+            "الوحدة التنظيمية",
+            "التاريخ",
+            "أول دخول",
+            "دقائق التأخير",
+            "مغطى بإجازة ساعية (دقيقة)",
+            "صافي خصم اليوم (دقيقة)",
+            "الحالة",
+            "ملاحظات",
+        ],
+        late_rows,
+    )
+    fill_sheet(
+        wb.create_sheet(),
+        "الانصراف المبكر",
+        [
+            "الكود",
+            "اسم الموظف",
+            "الرقم الوطني",
+            "الوحدة التنظيمية",
+            "التاريخ",
+            "آخر خروج",
+            "دقائق الانصراف المبكر",
+            "مغطى بإجازة ساعية (دقيقة)",
+            "صافي خصم اليوم (دقيقة)",
+            "الحالة",
+            "ملاحظات",
+        ],
+        early_rows,
+    )
+    return workbook_bytes(wb)
+
+
+async def no_punch_72h(
+    db: AsyncSession,
+    governorate_code: str | None = None,
+    org_unit_id: int | None = None,
+) -> list[dict]:
+    """الموظفون على رأس عملهم وغير المعفيين بلا بصمة خلال 72 ساعة (باستعلامات مجمّعة بلا N+1)."""
+    now = datetime.now(timezone.utc)
+    window_start = now - timedelta(hours=72)
+    window_date = window_start.date()
+
+    emp_q = select(Employee).where(
+        Employee.termination_date.is_(None),
+        _on_duty_clause(),
+        Employee.is_biometric_exempt.is_(False),
+    )
+    if governorate_code:
+        emp_q = emp_q.where(Employee.governorate_code == governorate_code)
+    if org_unit_id is not None:
+        emp_q = emp_q.where(Employee.org_unit_id == org_unit_id)
+    employees = list((await db.scalars(emp_q)).all())
+    if not employees:
+        return []
+
+    emp_ids = [e.id for e in employees]
+    last_punch_map: dict[int, date] = {}
+    justified_ids: set[int] = set()
+
+    # تجميع الاستعلامات بدفعات 2000 موظف (3 استعلامات فقط بدل آلاف الاستعلامات)
+    for i in range(0, len(emp_ids), 2000):
+        chunk = emp_ids[i:i + 2000]
+        punch_rows = (
+            await db.execute(
+                select(
+                    AttendanceRecord.employee_id,
+                    func.max(AttendanceRecord.attendance_date),
+                )
+                .where(
+                    AttendanceRecord.employee_id.in_(chunk),
+                    AttendanceRecord.first_in.is_not(None),
+                )
+                .group_by(AttendanceRecord.employee_id)
+            )
+        ).all()
+        for eid, max_d in punch_rows:
+            if max_d is not None:
+                last_punch_map[eid] = max_d
+
+        just_rows = (
+            await db.scalars(
+                select(LeaveRequest.employee_id)
+                .where(
+                    LeaveRequest.employee_id.in_(chunk),
+                    LeaveRequest.status.in_(
+                        ("APPROVED", "AWAITING_PAPER", "PENDING_HR_APPROVAL")
+                    ),
+                    LeaveRequest.end_date >= window_date,
+                )
+                .distinct()
+            )
+        ).all()
+        justified_ids.update(just_rows)
+
+    result: list[dict] = []
+    for emp in employees:
+        if emp.id in justified_ids:
+            continue
+        last_punch = last_punch_map.get(emp.id)
+        last_dt = (
+            datetime.combine(last_punch, datetime.min.time()).replace(tzinfo=timezone.utc)
+            if last_punch
+            else None
+        )
+        if last_dt is not None and last_dt >= window_start:
+            continue
+
+        hours_since = (
+            round((now - last_dt).total_seconds() / 3600, 1) if last_dt else None
+        )
+        result.append(
+            {
+                "employee_id": emp.id,
+                "full_name_spaced": emp.full_name_spaced,
+                "employee_code": emp.employee_code,
+                "governorate_code": emp.governorate_code,
+                "biometric_code": emp.biometric_code,
+                "last_punch_at": last_dt,
+                "hours_since_last_punch": hours_since,
+            }
+        )
+    return result

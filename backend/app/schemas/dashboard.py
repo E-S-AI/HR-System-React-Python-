@@ -62,10 +62,22 @@ class PendingLeaveBrief(BaseModel):
     attachment_uploaded_at: datetime | None
 
 
+class NoPunch72hItem(BaseModel):
+    employee_id: int
+    full_name_spaced: str
+    employee_code: str | None
+    governorate_code: str
+    biometric_code: str | None
+    last_punch_at: datetime | None
+    hours_since_last_punch: float | None
+
+
 class AlertsCenter(BaseModel):
     expiring_assignments: list[ExpiringAssignmentItem]
     locked_users: list[LockedUserItem]
     expiring_leaves_12h: list[ExpiringLeaveItem]
+    no_punch_72h_count: int = 0
+    no_punch_72h: list[NoPunch72hItem] = []
 
 
 class DistributionItem(BaseModel):

@@ -26,3 +26,19 @@ def pick_tier(tiers: list[ServiceLeaveTier], years: int) -> ServiceLeaveTier | N
         ):
             return t
     return None
+
+
+def entitlement_days(
+    start: date, year: int, base_days: int
+) -> Decimal:
+    """استحقاق الأيام لسنة Y مع المبدأ النسبي للسنة الأولى.
+
+    إذا بدأ العمل بالدولة في نفس سنة المنح، يُحتسب التناسب بالأشهر المتبقية
+    حتى ديسمبر من سنة Y: 1 يونيو يعطي 6/12 من الاستحقاق السنوي = 7.5 يوم من 15.
+    """
+    if start.year != year:
+        return Decimal(base_days)
+    months = 12 - start.month  # يونيو(6) -> 6، يناير(1) -> 11
+    if months <= 0:
+        months = 1  # ديسمبر: يُحتسب شهر واحد على الأقل
+    return (Decimal(base_days) * Decimal(months) / Decimal(12)).quantize(Decimal("0.01"))

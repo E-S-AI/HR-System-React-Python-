@@ -9,7 +9,10 @@ class OrgUnitCreate(BaseModel):
 
 
 class OrgUnitUpdate(BaseModel):
+    code: str | None = Field(default=None, min_length=1, max_length=50)
     name_ar: str | None = Field(default=None, min_length=1, max_length=200)
+    parent_id: int | None = None
+    governorate_code: str | None = None
     is_active: bool | None = None
 
 
@@ -45,3 +48,25 @@ class ScopeRead(BaseModel):
     org_unit_id: int | None
     governorate_code: str | None
     include_sub_units: bool
+
+
+class OrgUnitJobTitleCreate(BaseModel):
+    title_ar: str = Field(..., min_length=1, max_length=200)
+    work_location: str | None = Field(None, max_length=200)
+    is_active: bool = True
+
+
+class OrgUnitJobTitleUpdate(BaseModel):
+    title_ar: str | None = Field(None, min_length=1, max_length=200)
+    work_location: str | None = Field(None, max_length=200)
+    is_active: bool | None = None
+
+
+class OrgUnitJobTitleRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    org_unit_id: int
+    title_ar: str
+    work_location: str | None = None
+    is_active: bool

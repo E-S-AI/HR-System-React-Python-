@@ -19,6 +19,7 @@ from app.schemas.dashboard import (
     ExpiringLeaveItem,
     LeaveKPIs,
     LockedUserItem,
+    NoPunch72hItem,
     PendingLeaveBrief,
     RecentImportBrief,
     WorkforceKPIs,
@@ -354,6 +355,36 @@ async def get_dashboard_summary(db: AsyncSession, actor: User) -> DashboardSumma
         for j in imp_rows
     ]
 
+    # 8. موظفون بلا بصمة خلال 72 ساعة وبلا مبرر
+    from app.services.attendance import no_punch_72h as svc_no_punch_72h
+
+    no_punch_gov = None
+    no_punch_org = None
+    try:
+        no_punch = await svc_no_punch_72h(db, no_punch_gov, no_punch_org)
+    except Exception:
+        no_punch = []
+    if scope is not None:
+        no_punch = [
+            i
+            for i in no_punch
+            if i["governorate_code"] in scope.governorates
+            or (i.get("org_unit_id") in scope.org_unit_ids)
+        ]
+
+    no_punch_72h_items = [
+        NoPunch72hItem(
+            employee_id=item["employee_id"],
+            full_name_spaced=item["full_name_spaced"],
+            employee_code=item["employee_code"],
+            governorate_code=item["governorate_code"],
+            biometric_code=item["biometric_code"],
+            last_punch_at=item["last_punch_at"],
+            hours_since_last_punch=item["hours_since_last_punch"],
+        )
+        for item in no_punch[:20]
+    ]
+
     return DashboardSummary(
         workforce=workforce,
         leaves=leaves,
@@ -361,6 +392,8 @@ async def get_dashboard_summary(db: AsyncSession, actor: User) -> DashboardSumma
             expiring_assignments=expiring_assignments,
             locked_users=locked_users,
             expiring_leaves_12h=expiring_leaves_12h,
+            no_punch_72h_count=len(no_punch),
+            no_punch_72h=no_punch_72h_items,
         ),
         by_governorate=by_governorate,
         by_category=by_category,

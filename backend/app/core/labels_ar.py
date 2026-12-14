@@ -120,42 +120,47 @@ CHANGE_FIELD_LABELS_AR.update(
 FIELD_LABELS_AR: dict[str, str] = {c.key: c.label for c in EXPORT_COLUMNS}
 FIELD_LABELS_AR.update(
     {
-    # Leave fields:
-    "leave_type_code": "نوع الإجازة",
-    "start_date": "تاريخ البداية",
-    "end_date": "تاريخ النهاية",
-    "start_time": "وقت البداية",
-    "end_time": "وقت النهاية",
-    "reason": "السبب",
-    "notes": "الملاحظات",
-    "change_reason": "سبب التعديل",
-    "hr_decision_number": "رقم القرار",
-    "decision_number": "رقم القرار",
-    "employee_id": "الموظف",
-    "password": "كلمة السر",
-    "new_password": "كلمة السر الجديدة",
-    "pin": "الرمز السري",
-    "otp": "رمز Google Authenticator",
-    "year": "السنة",
-    "delta_minutes": "قيمة التسوية بالدقائق",
-    # Qualifications & trainings:
-    "qualification_level": "المؤهل العلمي",
-    "specialization": "الاختصاص",
-    "issuing_institution": "الجهة المانحة",
-    "graduation_year": "سنة التخرج",
-    "course_name": "اسم الدورة",
-    "training_provider": "الجهة المنظمة",
-    "course_date": "تاريخ الدورة",
-    "duration_text": "مدة الدورة",
-    # Assignment:
-    "assigned_position_or_unit": "المنصب أو الوحدة المكلف فيها",
-    # Leave forms:
-    "page_map": "ربط الصفحات بالأنواع",
-    "file": "الملف",
-    # Misc:
-    "name_ar": "الاسم",
-    "date_from": "من تاريخ",
-    "date_to": "إلى تاريخ",
+        # Leave fields:
+        "leave_type_code": "نوع الإجازة",
+        "start_date": "تاريخ البداية",
+        "end_date": "تاريخ النهاية",
+        "start_time": "وقت البداية",
+        "end_time": "وقت النهاية",
+        "reason": "السبب",
+        "notes": "الملاحظات",
+        "change_reason": "سبب التعديل",
+        "hr_decision_number": "رقم القرار",
+        "decision_number": "رقم القرار",
+        "employee_id": "الموظف",
+        "password": "كلمة السر",
+        "new_password": "كلمة السر الجديدة",
+        "pin": "الرمز السري",
+        "otp": "رمز Google Authenticator",
+        "year": "السنة",
+        "delta_minutes": "قيمة التسوية بالدقائق",
+        # Qualifications & trainings:
+        "qualification_level": "المؤهل العلمي",
+        "specialization": "الاختصاص",
+        "issuing_institution": "الجهة المانحة",
+        "graduation_year": "سنة التخرج",
+        "course_name": "اسم الدورة",
+        "training_provider": "الجهة المنظمة",
+        "course_date": "تاريخ الدورة",
+        "duration_text": "مدة الدورة",
+        # Assignment:
+        "assigned_position_or_unit": "المنصب أو الوحدة المكلف فيها",
+        # Leave forms:
+        "page_map": "ربط الصفحات بالأنواع",
+        "file": "الملف",
+        # Misc:
+        "name_ar": "الاسم",
+        "date_from": "من تاريخ",
+        "date_to": "إلى تاريخ",
+    }
+)
+
+# System audit log action types (audit_logs.action_type)
+AUDIT_ACTION_LABELS_AR = {
     "LOGIN_SUCCESS": "تسجيل دخول ناجح",
     "LOGIN_FAILED": "محاولة دخول فاشلة",
     "USER_CREATE": "إنشاء حساب مستخدم",
@@ -168,8 +173,7 @@ FIELD_LABELS_AR.update(
     "HOLIDAY_CHANGE": "تعديل العطل الرسمية",
     "ANNUAL_GRANT_RUN": "تشغيل المنح السنوي للأرصدة",
     "AUTO_REJECT_72H_RUN": "رفض آلي للطلبات المتجاوزة 72 ساعة",
-    }
-)
+}
 
 
 def label_for(code: str | None, mapping: dict[str, str]) -> str | None:

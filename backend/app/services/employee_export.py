@@ -74,6 +74,7 @@ EXPORT_COLUMNS: list[ExportColumn] = [
     ExportColumn("org_level_4", "المستوى التنظيمي الرابع"),
     ExportColumn("org_level_5", "المستوى التنظيمي الخامس"),
     ExportColumn("job_title_name", "مسمى العمل"),
+    ExportColumn("central_agency_job_title", "المسمى الوظيفي حسب الجهاز المركزي"),
     ExportColumn("job_classification", "التصنيف"),
     ExportColumn("current_job_category", "الفئة الوظيفية الحالية"),
     ExportColumn("job_rank", "المرتبة"),

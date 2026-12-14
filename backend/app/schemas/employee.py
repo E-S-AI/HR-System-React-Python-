@@ -1,20 +1,25 @@
 from datetime import date, datetime
+import re
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.core.text import clean_text, normalize_gender, to_ascii_digits
 from app.services.excel_utils import to_national_id, to_phone
-from app.core.text import clean_text, to_ascii_digits, normalize_gender
 
 EMPLOYMENT_TYPES = ("مثبت", "متعاقد")
 
-# أطوال أعمدة قاعدة البيانات (تجاوزها يعطي خطأ 422 واضحاً بدل خطأ خادم)
+_ELEVEN_DIGITS = re.compile(r"^\d{11}$")
+_SIXTEEN_DIGITS = re.compile(r"^\d{16}$")
+
 MAX_LEN = {
     "governorate_code": 10, "appointment_category_code": 10, "biometric_code": 50,
+    "biometric_exempt_reason": 255,
     "first_name": 100, "father_name": 100, "last_name": 100, "mother_full_name": 200,
     "national_id": 50, "gender": 20, "birth_place": 150, "country": 100,
     "civil_reg_governorate": 100, "civil_reg_secretariat": 150, "civil_reg_place": 150,
     "civil_reg_number": 50, "marital_status": 50, "residence_governorate": 100,
-    "residence_city_region": 150, "job_title_name": 200, "job_classification": 150,
+    "residence_city_region": 150, "job_title_name": 200, "central_agency_job_title": 200,
+    "job_classification": 150,
     "current_job_category": 50, "job_rank": 50, "job_grade": 50,
     "employment_pattern": 150, "employment_status": 100, "assignment_duration": 100,
     "phone_number": 30, "electronic_account": 150, "sham_cash_account": 100,
@@ -30,6 +35,8 @@ class EmployeeShape(BaseModel):
     governorate_code: str | None = None
     appointment_category_code: str | None = None
     biometric_code: str | None = None
+    is_biometric_exempt: bool | None = None
+    biometric_exempt_reason: str | None = None
     self_registry_number: int | None = None
 
     first_name: str | None = None
@@ -57,6 +64,7 @@ class EmployeeShape(BaseModel):
     org_unit_id: int | None = None
 
     job_title_name: str | None = None
+    central_agency_job_title: str | None = None
     job_classification: str | None = None
     current_job_category: str | None = None
     job_rank: str | None = None
@@ -86,7 +94,7 @@ class EmployeeShape(BaseModel):
 
 
 class EmployeeInput(EmployeeShape):
-    model_config = ConfigDict(extra="forbid")  # حقل غير معروف (مثل employee_code) يُرفض
+    model_config = ConfigDict(extra="forbid")
 
     @field_validator("*", mode="before")
     @classmethod
@@ -97,7 +105,6 @@ class EmployeeInput(EmployeeShape):
 
     @model_validator(mode="after")
     def check_values(self):
-        # الأرقام المخزنة تبقى 0-9 حتى لو أدخلها المستخدم بأرقام عربية
         for name in ("national_id", "phone_number", "biometric_code", "civil_reg_number"):
             v = getattr(self, name, None)
             if isinstance(v, str):
@@ -120,8 +127,15 @@ class EmployeeInput(EmployeeShape):
             v = getattr(self, name)
             if v is not None and v < 0:
                 raise ValueError(f"{name} لا يكون سالباً")
+        if self.sham_cash_account is not None and isinstance(self.sham_cash_account, str):
+            self.sham_cash_account = to_ascii_digits(self.sham_cash_account)
         if self.national_id is not None:
             self.national_id = to_national_id(self.national_id)
+            if not _ELEVEN_DIGITS.match(self.national_id):
+                raise ValueError("الرقم الوطني يجب أن يتكون من 11 رقماً بالضبط")
+        if self.sham_cash_account is not None:
+            if not _SIXTEEN_DIGITS.match(self.sham_cash_account):
+                raise ValueError("رقم حساب شام كاش يجب أن يتكون من 16 رقماً بالضبط")
         if self.phone_number is not None:
             phone = to_phone(self.phone_number)
             if phone is None:
@@ -171,6 +185,9 @@ class EmployeeCreate(EmployeeInput):
     last_name: str
     phone_number: str
     state_start_date: date
+    national_id: str
+    sham_cash_account: str
+    is_biometric_exempt: bool = False
 
     qualifications: list[QualificationIn] = Field(default_factory=list, max_length=50)
     trainings: list[TrainingIn] = Field(default_factory=list, max_length=50)
@@ -204,6 +221,8 @@ class EmployeeRead(BaseModel):
     org_unit_id: int | None
     appointment_category_code: str | None
     biometric_code: str | None
+    is_biometric_exempt: bool = False
+    biometric_exempt_reason: str | None = None
     first_name: str
     father_name: str | None
     last_name: str
@@ -228,6 +247,21 @@ class QualificationRead(BaseModel):
     graduation_year: str | None
     is_hiring_qualification: bool
     notes: str | None
+    has_certificate_pdf: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def derive_has_pdf(cls, data):
+        if not isinstance(data, dict):
+            path = getattr(data, "certificate_pdf_path", None)
+            return {
+                k: getattr(data, k)
+                for k in (
+                    "id", "qualification_level", "specialization", "issuing_institution",
+                    "graduation_year", "is_hiring_qualification", "notes",
+                )
+            } | {"has_certificate_pdf": bool(path)}
+        return data
 
 
 class TrainingRead(BaseModel):
@@ -239,6 +273,21 @@ class TrainingRead(BaseModel):
     course_date: str | None
     duration_text: str | None
     notes: str | None
+    has_certificate_pdf: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def derive_has_pdf(cls, data):
+        if not isinstance(data, dict):
+            path = getattr(data, "certificate_pdf_path", None)
+            return {
+                k: getattr(data, k)
+                for k in (
+                    "id", "course_name", "training_provider", "course_date",
+                    "duration_text", "notes",
+                )
+            } | {"has_certificate_pdf": bool(path)}
+        return data
 
 
 class EmployeeDetail(EmployeeShape):
@@ -256,15 +305,38 @@ class EmployeeDetail(EmployeeShape):
     trainings: list[TrainingRead] = []
     account_user_id: int | None = None
     account_active: bool | None = None
+    has_id_card_pdf: bool = False
     created_at: datetime
     updated_at: datetime
     updated_by_hr_id: int | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def derive_id_card(cls, data):
+        if isinstance(data, dict):
+            return data
+        if not hasattr(data, "id_card_pdf_path"):
+            return data
+        payload = {}
+        for name in cls.model_fields:
+            if name in ("qualifications", "trainings"):
+                continue
+            try:
+                payload[name] = getattr(data, name)
+            except AttributeError:
+                pass
+        payload["has_id_card_pdf"] = bool(getattr(data, "id_card_pdf_path", None))
+        if hasattr(data, "qualifications"):
+            payload["qualifications"] = getattr(data, "qualifications")
+        if hasattr(data, "trainings"):
+            payload["trainings"] = getattr(data, "trainings")
+        return payload
 
 
 class AccountResult(BaseModel):
     user_id: int
     phone_number: str
-    static_pin: str  # يظهر مرة واحدة فقط
+    static_pin: str
 
 
 class EmployeeCreated(BaseModel):
