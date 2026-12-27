@@ -27,6 +27,7 @@ const STATUS_OPTIONS = [
   { value: 'ON_MISSION', label: 'في مهمة رسمية' },
   { value: 'OFFICIAL_HOLIDAY', label: 'عطلة رسمية' },
   { value: 'WEEKEND', label: 'عطلة أسبوعية' },
+  { value: 'UNMAPPED_USER', label: 'غير مرتبط بموظف' },
 ];
 
 const REVIEW_STATUSES: AttendanceReview['final_system_status'][] = [
@@ -54,6 +55,7 @@ function statusBadge(status: string | null, label: string | null) {
     ON_MISSION: 'bg-cyan-100 text-cyan-800',
     OFFICIAL_HOLIDAY: 'bg-indigo-100 text-indigo-800',
     WEEKEND: 'bg-slate-100 text-slate-600',
+    UNMAPPED_USER: 'bg-rose-100 text-rose-800',
   };
   const cls = colorMap[status || ''] || 'bg-slate-100 text-slate-600';
   return (
@@ -68,9 +70,14 @@ export function AttendanceRecordsTab() {
   const { hasRole } = useAuth();
   const canManage = hasRole('CENTRAL_ADMIN', 'CENTRAL_HR', 'DIRECTORATE_HR');
 
-  const today = new Date().toISOString().slice(0, 10);
+  const todayDate = new Date();
+  const weekAgoDate = new Date(todayDate);
+  weekAgoDate.setDate(todayDate.getDate() - 7);
+  const today = todayDate.toISOString().slice(0, 10);
+  const weekAgo = weekAgoDate.toISOString().slice(0, 10);
+
   const [filters, setFilters] = useState<AttendanceListParams>({
-    date_from: today,
+    date_from: weekAgo,
     date_to: today,
     status: '',
     limit: 200,
@@ -139,9 +146,8 @@ export function AttendanceRecordsTab() {
 
   const openReview = (rec: AttendanceRecordRead) => {
     setReviewRecord(rec);
-    setReviewStatus(
-      (rec.final_system_status as AttendanceReview['final_system_status']) || 'PRESENT'
-    );
+    const current = rec.final_system_status as AttendanceReview['final_system_status'];
+    setReviewStatus(REVIEW_STATUSES.includes(current) ? current : 'PRESENT');
     setReviewNotes(rec.review_notes || '');
     setErrorMsg(null);
   };
@@ -301,8 +307,17 @@ export function AttendanceRecordsTab() {
                 <tr key={rec.id} className={idx % 2 === 0 ? 'bg-white' : 'bg-[#FAF7F0]'}>
                   <td className="px-3 py-2.5 font-mono">{rec.attendance_date}</td>
                   <td className="px-3 py-2.5">
-                    {rec.employee_name ? (
-                      <span>{rec.employee_name}</span>
+                    {rec.employee_name || rec.biometric_employee_name ? (
+                      <div className="flex flex-col">
+                        <span className="font-semibold text-[#0B2E25]">
+                          {rec.employee_name || rec.biometric_employee_name}
+                        </span>
+                        {!rec.employee_id && (
+                          <span className="text-[10px] text-rose-600 font-bold">
+                            غير مرتبط بسجل موظف
+                          </span>
+                        )}
+                      </div>
                     ) : (
                       <span className="text-slate-400">غير مرتبط</span>
                     )}
@@ -381,7 +396,9 @@ export function AttendanceRecordsTab() {
               </p>
               <p>
                 <span className="font-bold">الموظف:</span>{' '}
-                {reviewRecord.employee_name || reviewRecord.biometric_user_id}
+                {reviewRecord.employee_name ||
+                  reviewRecord.biometric_employee_name ||
+                  reviewRecord.biometric_user_id}
               </p>
               <p>
                 <span className="font-bold">الحالة الحالية:</span>{' '}

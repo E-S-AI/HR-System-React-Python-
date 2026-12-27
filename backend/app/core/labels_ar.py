@@ -112,6 +112,7 @@ CHANGE_FIELD_LABELS_AR.update(
         "assignment:ENDED": "إنهاء تكليف",
         "qualification": "مؤهل علمي",
         "training": "دورة تدريبية",
+        "formatted_serial": "الرقم التسلسلي",
     }
 )
 
@@ -173,6 +174,7 @@ AUDIT_ACTION_LABELS_AR = {
     "HOLIDAY_CHANGE": "تعديل العطل الرسمية",
     "ANNUAL_GRANT_RUN": "تشغيل المنح السنوي للأرصدة",
     "AUTO_REJECT_72H_RUN": "رفض آلي للطلبات المتجاوزة 72 ساعة",
+    "EMPLOYEE_CODE_REGENERATE": "إلغاء وإعادة توليد كود موظف",
 }
 
 

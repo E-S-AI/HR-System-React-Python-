@@ -1,4 +1,6 @@
 import asyncio
+import csv
+import io
 import re
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -9,9 +11,10 @@ from openpyxl import Workbook
 from openpyxl.cell import WriteOnlyCell
 from openpyxl.styles import Font
 from openpyxl.utils import get_column_letter
-from sqlalchemy import exists, func, or_, select
+from sqlalchemy import String, and_, cast, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.text import to_ascii_digits
 from app.models import (
     Employee,
     EmployeeQualification,
@@ -22,11 +25,9 @@ from app.models import (
     User,
 )
 from app.schemas.exports import EmployeeExportFilters
+from app.services.arabic_search import escape_like, name_search_conditions
 from app.services.excel_utils import workbook_bytes
 from app.services.scope import descendant_ids, get_scope
-from app.services.arabic_search import name_search_conditions
-import csv
-import io
 
 BATCH = 2000
 MAX_EXPORT_ROWS = 50_000
@@ -140,7 +141,10 @@ async def build_conditions(db: AsyncSession, actor: User, f: EmployeeExportFilte
             if f.include_sub_units
             else {f.org_unit_id}
         )
-        conds.append(Employee.org_unit_id.in_(list(ids)))
+        if ids:
+            conds.append(Employee.org_unit_id.in_(list(ids)))
+        else:
+            conds.append(Employee.org_unit_id == -1)
     if f.permanent_or_contract:
         conds.append(Employee.permanent_or_contract == f.permanent_or_contract)
     if f.appointment_category_code:
@@ -155,24 +159,30 @@ async def build_conditions(db: AsyncSession, actor: User, f: EmployeeExportFilte
     if f.state_start_to:
         conds.append(Employee.state_start_date <= f.state_start_to)
     if f.search:
-        s = f.search.strip()
+        s = to_ascii_digits(f.search).strip()
         if s:
-            # للبحث بالاسم العربي: كل كلمة يجب أن تظهر في الاسم (AND بين الكلمات)
             name_conds = name_search_conditions(s, Employee.full_name_spaced)
-            # للبحث بالرقم الوطني / الكود / الهاتف: ILIKE بسيط كافٍ
-            esc = s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            esc = escape_like(s)
             pat = f"%{esc}%"
-            exact_cond = or_(
+            digits_only = "".join(ch for ch in s if ch.isdigit())
+            phone_sql = func.regexp_replace(
+                func.coalesce(Employee.phone_number, ""), r"\D+", "", "g"
+            )
+            or_clauses = [
                 Employee.national_id.ilike(pat, escape="\\"),
                 Employee.employee_code.ilike(pat, escape="\\"),
                 Employee.phone_number.ilike(pat, escape="\\"),
-            )
+                Employee.biometric_code.ilike(pat, escape="\\"),
+                Employee.formatted_serial.ilike(pat, escape="\\"),
+                cast(Employee.self_registry_number, String).ilike(pat, escape="\\"),
+            ]
+            if digits_only:
+                or_clauses.append(phone_sql.ilike(f"%{digits_only}%"))
+                if len(digits_only) >= 9:
+                    or_clauses.append(phone_sql.ilike(f"%{digits_only[-9:]}%"))
             if name_conds:
-                from sqlalchemy import and_
-                # يطابق: (كل كلمات الاسم موجودة) أو (رقم/كود/هاتف يطابق)
-                conds.append(or_(and_(*name_conds), exact_cond))
-            else:
-                conds.append(exact_cond)
+                or_clauses.append(and_(*name_conds))
+            conds.append(or_(*or_clauses))
     return conds
 
 
@@ -341,6 +351,7 @@ def build_workbook(columns: list[ExportColumn], rows: list[list]) -> bytes:
         ws.append([_safe(ws, v) for v in row])
     return workbook_bytes(wb)
 
+
 _NUMERIC_LIKE = re.compile(r"^[+-]?[\d\s().\-]+$")
 
 
@@ -371,7 +382,7 @@ async def export_employees(
 ) -> bytes:
     columns = resolve_columns(column_keys)
     conds = await build_conditions(db, actor, filters)
-    total = await db.scalar(select(func.count()).select_from(Employee).where(*conds))
+    total = (await db.scalar(select(func.count()).select_from(Employee).where(*conds))) or 0
     if total > MAX_EXPORT_ROWS:
         raise HTTPException(
             status_code=413,

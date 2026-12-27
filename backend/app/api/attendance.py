@@ -1,7 +1,6 @@
 import tempfile
 from datetime import date
 from pathlib import Path
-from app.services.attendance_sync import sync_from_platform_api
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import Response
@@ -23,6 +22,7 @@ from app.schemas.attendance import (
     BiometricDeviceUpdate,
 )
 from app.services import attendance as svc
+from app.services.attendance_sync import sync_from_platform_api
 
 router = APIRouter(prefix="/attendance", tags=["attendance"])
 
@@ -128,18 +128,20 @@ async def list_records(
     limit: int = Query(default=200, le=1000),
     offset: int = Query(default=0, ge=0),
     db: AsyncSession = Depends(get_db),
-    _: User = Depends(hr_or_admin),
+    actor: User = Depends(hr_or_admin),
 ):
-    return await svc.list_records(db, date_from, date_to, employee_id, status, limit, offset)
+    return await svc.list_records(
+        db, date_from, date_to, employee_id, status, limit, offset, actor=actor
+    )
 
 
 @router.get("/records/{record_id}", response_model=AttendanceRecordRead)
 async def get_record(
     record_id: int,
     db: AsyncSession = Depends(get_db),
-    _: User = Depends(hr_or_admin),
+    actor: User = Depends(hr_or_admin),
 ):
-    return await svc.get_record(db, record_id)
+    return await svc.get_record(db, record_id, actor=actor)
 
 
 @router.post("/records/{record_id}/review", response_model=AttendanceRecordRead)
@@ -158,9 +160,9 @@ async def review_record(
 async def re_evaluate_record(
     record_id: int,
     db: AsyncSession = Depends(get_db),
-    _: User = Depends(hr_or_admin),
+    actor: User = Depends(hr_or_admin),
 ):
-    rec = await svc.get_record(db, record_id)
+    rec = await svc.get_record(db, record_id, actor=actor)
     if rec.employee_id is None:
         raise HTTPException(status_code=422, detail="السجل غير مرتبط بموظف")
     return await svc.evaluate_attendance(db, rec.employee_id, rec.attendance_date)
@@ -215,10 +217,17 @@ async def attendance_report(
     employee_id: int | None = Query(default=None),
     status: str | None = Query(default=None),
     db: AsyncSession = Depends(get_db),
-    _: User = Depends(hr_or_admin),
+    actor: User = Depends(hr_or_admin),
 ):
     content = await svc.build_attendance_report(
-        db, date_from, date_to, governorate_code, org_unit_id, employee_id, status
+        db,
+        date_from,
+        date_to,
+        governorate_code,
+        org_unit_id,
+        employee_id,
+        status,
+        actor=actor,
     )
     return Response(
         content=content,
@@ -237,7 +246,7 @@ async def attendance_violations_report(
     org_unit_id: int | None = Query(default=None),
     employee_id: int | None = Query(default=None),
     db: AsyncSession = Depends(get_db),
-    _: User = Depends(hr_or_admin),
+    actor: User = Depends(hr_or_admin),
 ):
     content = await svc.build_violations_report(
         db,
@@ -246,6 +255,7 @@ async def attendance_violations_report(
         governorate_code=governorate_code,
         org_unit_id=org_unit_id,
         employee_id=employee_id,
+        actor=actor,
     )
     return Response(
         content=content,
@@ -267,9 +277,9 @@ async def no_punch_72h_alert(
     governorate_code: str | None = Query(default=None),
     org_unit_id: int | None = Query(default=None),
     db: AsyncSession = Depends(get_db),
-    _: User = Depends(hr_or_admin),
+    actor: User = Depends(hr_or_admin),
 ):
-    return await svc.no_punch_72h(db, governorate_code, org_unit_id)
+    return await svc.no_punch_72h(db, governorate_code, org_unit_id, actor=actor)
 
 
 @router.post("/sync")

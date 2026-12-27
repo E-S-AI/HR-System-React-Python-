@@ -147,7 +147,7 @@ export default function App() {
               <Route
                 path="admin-security"
                 element={
-                  <RoleGuard roles={['CENTRAL_ADMIN']}>
+                  <RoleGuard roles={HR_ROLES}>
                     <AdminSecurityPage />
                   </RoleGuard>
                 }

@@ -56,9 +56,16 @@ async def appointment_categories(
 
 @router.get("/governorates", response_model=list[GovernorateRead])
 async def governorates(
-    db: AsyncSession = Depends(get_db), _: User = Depends(hr_or_admin)
+    db: AsyncSession = Depends(get_db),
+    actor: User = Depends(hr_or_admin),
 ):
-    rows = (await db.scalars(select(Governorate).order_by(Governorate.id))).all()
+    stmt = select(Governorate).order_by(Governorate.id)
+    scope = await get_scope(db, actor)
+    if scope is not None:
+        if not scope.governorates:
+            return []
+        stmt = stmt.where(Governorate.governorate_code.in_(list(scope.governorates)))
+    rows = (await db.scalars(stmt)).all()
     return [
         GovernorateRead(
             code=g.governorate_code,

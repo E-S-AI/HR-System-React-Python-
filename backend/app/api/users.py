@@ -23,11 +23,17 @@ hr_or_admin = require_roles("CENTRAL_ADMIN", "CENTRAL_HR", "DIRECTORATE_HR")
 admin_only = require_roles("CENTRAL_ADMIN")
 
 
-def to_read(u: User) -> UserRead:
+def to_read(
+    u: User,
+    employee_name: str | None = None,
+    employee_code: str | None = None,
+) -> UserRead:
     return UserRead(
         id=u.id,
         phone_number=u.phone_number,
         employee_id=u.employee_id,
+        employee_name=employee_name,
+        employee_code=employee_code,
         is_active=u.is_active,
         locked_until=u.locked_until,
         last_login_at=u.last_login_at,
@@ -68,18 +74,40 @@ async def create_staff(
 @router.get("", response_model=list[UserRead])
 async def list_users(
     skip: int = 0,
-    limit: int = Query(50, le=200),
+    limit: int = Query(100, le=500),
+    search: str | None = None,
     db: AsyncSession = Depends(get_db),
     actor: User = Depends(hr_or_admin),
 ):
-    stmt = select(User).order_by(User.id).offset(skip).limit(limit)
+    from sqlalchemy import and_, or_
+    from app.core.text import to_ascii_digits
+    from app.services.arabic_search import escape_like, name_search_conditions
+
+    stmt = (
+        select(User, Employee.full_name_spaced, Employee.employee_code)
+        .outerjoin(Employee, User.employee_id == Employee.id)
+        .order_by(User.id)
+    )
     scope = await get_scope(db, actor)
     if scope is not None:
-        stmt = stmt.join(Employee, User.employee_id == Employee.id).where(
-            scope.employee_filter()
-        )
-    rows = await db.scalars(stmt)
-    return [to_read(u) for u in rows.all()]
+        stmt = stmt.where(User.employee_id.is_not(None), scope.employee_filter())
+
+    if search and search.strip():
+        s = to_ascii_digits(search).strip()
+        pat = f"%{escape_like(s)}%"
+        name_conds = name_search_conditions(s, Employee.full_name_spaced)
+        or_clauses = [
+            User.phone_number.ilike(pat, escape="\\"),
+            Employee.employee_code.ilike(pat, escape="\\"),
+            Employee.national_id.ilike(pat, escape="\\"),
+            Employee.biometric_code.ilike(pat, escape="\\"),
+        ]
+        if name_conds:
+            or_clauses.append(and_(*name_conds))
+        stmt = stmt.where(or_(*or_clauses))
+
+    rows = (await db.execute(stmt.offset(skip).limit(limit))).all()
+    return [to_read(u, emp_name, emp_code) for u, emp_name, emp_code in rows]
 
 
 @router.post("/{user_id}/reset-password", status_code=204)

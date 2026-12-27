@@ -10,16 +10,20 @@ import {
   Sparkles,
   RefreshCw,
   AlertCircle,
+  AlertTriangle,
   CheckCircle2,
   XCircle,
   X,
   KeyRound,
+  RotateCcw,
 } from 'lucide-react';
 import { extractErrorMessage } from '../lib/api';
+import { useAuth } from '../context/AuthContext';
 import {
   assignAppointmentCategory,
   fetchEmployeeChanges,
   fetchEmployeeDetail,
+  regenerateEmployeeCode,
 } from '../services/employees';
 import { fetchAssignments } from '../services/employeeFiles';
 import {
@@ -41,6 +45,8 @@ type TabKey = 'profile' | 'qualifications' | 'trainings' | 'assignments' | 'chan
 export function EmployeeDetailPage() {
   const { id } = useParams<{ id: string }>();
   const employeeId = Number(id);
+  const { hasRole } = useAuth();
+  const canRegenerateCode = hasRole('CENTRAL_ADMIN', 'CENTRAL_HR');
 
   const [employee, setEmployee] = useState<EmployeeDetail | null>(null);
   const [assignments, setAssignments] = useState<AssignmentRead[]>([]);
@@ -52,12 +58,21 @@ export function EmployeeDetailPage() {
   const [activeTab, setActiveTab] = useState<TabKey>('profile');
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   // نافذة توليد الكود الذاتي إن لم يكن مولداً
   const [codeModalOpen, setCodeModalOpen] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState('');
   const [assigning, setAssigning] = useState(false);
   const [assignError, setAssignError] = useState<string | null>(null);
+
+  // نافذة إلغاء وإعادة توليد الكود وفق التسلسل (للأدمن و HR المركزية فقط)
+  const [regenOpen, setRegenOpen] = useState(false);
+  const [regenGov, setRegenGov] = useState('');
+  const [regenCategory, setRegenCategory] = useState('');
+  const [regenReason, setRegenReason] = useState('');
+  const [regenerating, setRegenerating] = useState(false);
+  const [regenError, setRegenError] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
     if (!employeeId || Number.isNaN(employeeId)) {
@@ -101,6 +116,11 @@ export function EmployeeDetailPage() {
     return matched.length > 0 ? matched : categories;
   }, [categories, employee]);
 
+  const selectedRegenCatObj = useMemo(
+    () => categories.find((c) => c.code === regenCategory) || null,
+    [categories, regenCategory]
+  );
+
   const handleAssignCode = async (e: FormEvent) => {
     e.preventDefault();
     if (!employee || !selectedCategory) return;
@@ -117,6 +137,40 @@ export function EmployeeDetailPage() {
       setAssignError(extractErrorMessage(err).summary);
     } finally {
       setAssigning(false);
+    }
+  };
+
+  const openRegenerateModal = () => {
+    if (!employee) return;
+    setRegenGov(employee.governorate_code || '');
+    setRegenCategory(employee.appointment_category_code || '');
+    setRegenReason('');
+    setRegenError(null);
+    setRegenOpen(true);
+  };
+
+  const handleRegenerateCode = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!employee || !regenGov || !regenCategory || regenReason.trim().length < 3) return;
+    setRegenError(null);
+    setRegenerating(true);
+    try {
+      const res = await regenerateEmployeeCode(employee.id, {
+        governorate_code: regenGov,
+        appointment_category_code: regenCategory,
+        reason: regenReason.trim(),
+      });
+      setEmployee(res.employee);
+      setRegenOpen(false);
+      setSuccessMsg(
+        `تم إلغاء الكود القديم (${res.old_employee_code || '—'}) وتوليد الكود الجديد وفق التسلسل: ${res.new_employee_code}`
+      );
+      const updatedChanges = await fetchEmployeeChanges(employee.id).catch(() => changes);
+      setChanges(updatedChanges);
+    } catch (err) {
+      setRegenError(extractErrorMessage(err).summary);
+    } finally {
+      setRegenerating(false);
     }
   };
 
@@ -197,17 +251,46 @@ export function EmployeeDetailPage() {
         </button>
       </div>
 
+      {successMsg && (
+        <div className="p-3.5 rounded-xl bg-emerald-50 border-2 border-emerald-300 text-emerald-900 text-xs font-bold flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>{successMsg}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSuccessMsg(null)}
+            className="text-emerald-700 hover:text-emerald-950 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* بطاقة الملخص العلوية بهوية الوزارة */}
       <div className="bg-gradient-to-l from-[#0B2E25] to-[#114235] rounded-2xl p-6 text-white border-2 border-[#BBA168] shadow-md flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="space-y-2">
           <div className="flex flex-wrap items-center gap-2">
             {employee.employee_code ? (
-              <span
-                dir="ltr"
-                className="font-mono font-extrabold text-xs px-3 py-1 rounded-lg bg-[#BBA168] text-[#061F18]"
-              >
-                {employee.employee_code}
-              </span>
+              <>
+                <span
+                  dir="ltr"
+                  className="font-mono font-extrabold text-xs px-3 py-1 rounded-lg bg-[#BBA168] text-[#061F18]"
+                >
+                  {employee.employee_code}
+                </span>
+                {canRegenerateCode && (
+                  <button
+                    type="button"
+                    onClick={openRegenerateModal}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-300/95 hover:bg-amber-200 text-[#061F18] font-extrabold text-[11px] cursor-pointer transition-colors"
+                    title="إلغاء الكود القديم وتوليد كود جديد وفق التسلسل"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>إلغاء وإعادة توليد الكود</span>
+                  </button>
+                )}
+              </>
             ) : (
               <button
                 type="button"
@@ -219,7 +302,10 @@ export function EmployeeDetailPage() {
               </button>
             )}
 
-            <span className="font-mono text-xs px-2.5 py-1 rounded-lg bg-white/10 text-[#CEB682] border border-[#BBA168]/40" dir="ltr">
+            <span
+              className="font-mono text-xs px-2.5 py-1 rounded-lg bg-white/10 text-[#CEB682] border border-[#BBA168]/40"
+              dir="ltr"
+            >
               #{employee.formatted_serial}
             </span>
 
@@ -353,7 +439,7 @@ export function EmployeeDetailPage() {
         </div>
       </div>
 
-      {/* نافذة توليد الكود الذاتي */}
+      {/* نافذة توليد الكود الذاتي لأول مرة */}
       {codeModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl border-2 border-[#BBA168] w-full max-w-md shadow-2xl overflow-hidden">
@@ -419,6 +505,137 @@ export function EmployeeDetailPage() {
                   className="px-5 py-2 rounded-xl bg-[#0B2E25] text-[#CEB682] border border-[#BBA168] text-xs font-bold disabled:opacity-50 cursor-pointer"
                 >
                   {assigning ? 'جاري التثبيت...' : 'تثبيت وتوليد الكود'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* نافذة إلغاء الكود القديم وتوليد كود جديد وفق التسلسل (للأدمن و HR المركزية فقط) */}
+      {regenOpen && canRegenerateCode && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border-2 border-[#BBA168] w-full max-w-md shadow-2xl overflow-hidden">
+            <div className="bg-[#0B2E25] text-[#CEB682] px-5 py-4 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <RotateCcw className="w-4 h-4" />
+                <h3 className="font-bold text-sm">إلغاء الكود القديم وإعادة التوليد</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRegenOpen(false)}
+                className="hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleRegenerateCode} className="p-5 space-y-4">
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-[11px] leading-relaxed flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <div>
+                  سيتم إلغاء الكود الحالي{' '}
+                  <strong className="font-mono" dir="ltr">
+                    {employee.employee_code}
+                  </strong>{' '}
+                  وتوثيقه في سجل التغييرات والتدقيق الأمني، وإصدار{' '}
+                  <strong>كود جديد برقم تسلسلي جديد</strong> وفق التسلسل العام دون إعادة استخدام الرقم الملغى.
+                </div>
+              </div>
+
+              {regenError && (
+                <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-semibold">
+                  {regenError}
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-bold text-[#0B2E25] mb-1">
+                  المحافظة المعتمدة للكود الجديد *
+                </label>
+                <select
+                  required
+                  value={regenGov}
+                  onChange={(e) => setRegenGov(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 focus:border-[#0B2E25] text-xs font-bold bg-white"
+                >
+                  <option value="">اختر المحافظة...</option>
+                  {governorates.map((g) => (
+                    <option key={g.code} value={g.code}>
+                      {g.name_ar} ({g.code})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-[#0B2E25] mb-1">
+                  فئة التعيين المعتمدة للكود الجديد *
+                </label>
+                <select
+                  required
+                  value={regenCategory}
+                  onChange={(e) => setRegenCategory(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 focus:border-[#0B2E25] text-xs font-bold bg-white"
+                >
+                  <option value="">اختر الفئة...</option>
+                  {categories.map((c) => (
+                    <option key={c.code} value={c.code}>
+                      {c.code} — {c.label_ar} ({c.employment_type})
+                    </option>
+                  ))}
+                </select>
+                {selectedRegenCatObj && (
+                  <p className="mt-1.5 text-[11px] text-slate-600">
+                    الصفة الوظيفية ستُضبط تلقائياً على:{' '}
+                    <strong className="text-[#0B2E25]">
+                      {selectedRegenCatObj.employment_type}
+                    </strong>
+                  </p>
+                )}
+              </div>
+
+              {regenGov && regenCategory && (
+                <div className="p-2.5 rounded-xl bg-[#FAF7F0] border border-[#BBA168]/50 text-[11px] font-bold text-[#0B2E25]">
+                  صيغة الكود الجديد:{' '}
+                  <span className="font-mono text-[#9E824C]" dir="ltr">
+                    {regenGov}-{regenCategory}-[التسلسل التالي]
+                  </span>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-bold text-[#0B2E25] mb-1">
+                  سبب الإلغاء وإعادة التوليد * (إلزامي للتدقيق)
+                </label>
+                <textarea
+                  required
+                  minLength={3}
+                  maxLength={255}
+                  rows={2}
+                  value={regenReason}
+                  onChange={(e) => setRegenReason(e.target.value)}
+                  placeholder="مثال: خطأ في إدخال فئة التعيين أو المحافظة عند إنشاء البطاقة..."
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 focus:border-[#0B2E25] text-xs resize-none"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setRegenOpen(false)}
+                  className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold cursor-pointer"
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="submit"
+                  disabled={
+                    regenerating || !regenGov || !regenCategory || regenReason.trim().length < 3
+                  }
+                  className="px-5 py-2 rounded-xl bg-[#0B2E25] hover:bg-[#114235] text-[#CEB682] border border-[#BBA168] text-xs font-bold disabled:opacity-50 cursor-pointer"
+                >
+                  {regenerating ? 'جاري إعادة التوليد...' : 'تأكيد الإلغاء وتوليد كود جديد'}
                 </button>
               </div>
             </form>

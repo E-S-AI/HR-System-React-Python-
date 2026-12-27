@@ -39,6 +39,8 @@ export interface UserRead {
   id: number;
   phone_number: string;
   employee_id: number | null;
+  employee_name?: string | null;
+  employee_code?: string | null;
   is_active: boolean;
   locked_until: string | null;
   last_login_at: string | null;

@@ -9,10 +9,12 @@ from pathlib import Path
 
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
+from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.datavalidation import DataValidation
 from sqlalchemy import insert, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.text import normalize_gender
+from app.core.text import normalize_employment_status, normalize_gender
 from app.models import (
     AppointmentCategory,
     Employee,
@@ -57,14 +59,6 @@ _GENERIC_CAT_GROUPS = {
     "حكومه الانقاذ": {"مثبت": "Aa", "متعاقد": "A"},
 }
 
-_EMPLOYMENT_STATUS_CANONICAL = {
-    "قائم على راس العمل": "على رأس عمله",
-    "قائم علي راس العمل": "على رأس عمله",
-    "على راس العمل": "على رأس عمله",
-    "علي راس العمل": "على رأس عمله",
-    "على راس عمله": "على رأس عمله",
-    "علي راس عمله": "على رأس عمله",
-}
 
 def _clean_spaces(val: str | None) -> str | None:
     if val is None:
@@ -184,14 +178,54 @@ INSTRUCTIONS = [
     "2) لاستكمال أو تحديث موظف موجود: يكفي إدخال معرّفه (كود الموظف أو الرقم الوطني أو رقم البصمة) مع الحقول المراد استكمالها فقط؛ الخلايا الفارغة لا تمسح البيانات القديمة.",
     "3) للموظفين الجدد: الأعمدة الإلزامية هي الاسم والنسبة (أو الاسم الثلاثي)، محافظة العمل، رقم الهاتف، تاريخ بدء العمل بالدولة، ومثبت/متعاقد (أو فئة التعيين).",
     "4) عمود «كود الموظف» اختياري للجدد: اتركه فارغاً ليولّده النظام تلقائياً، أو اكتب الكود الجاهز (مثل DM-Aa-0015).",
-    "5) محافظة العمل: اكتب الاسم العربي أو الإنجليزي أو الرمز (مثل دمشق أو DM).",
-    "6) رمز فئة التعيين اختياري: Aa أو A أو B أو Bb أو Cc أو C.",
+    "5) محافظة العمل والوضع الوظيفي والجنس والفئة: اختر القيم المعتمدة مباشرة من القوائم المنسدلة.",
+    "6) رمز فئة التعيين اختياري: Aa أو A أو B أو Bb أو Cc أو C (متاح من القائمة المنسدلة).",
     "7) التواريخ بصيغة يوم/شهر/سنة (مثل 01/03/2015) أو تاريخ Excel عادي.",
     "8) الرقم الوطني: 11 رقماً بالضبط، وحساب شام كاش: 16 رقماً بالضبط (العمود منسق كنص).",
-    "9) المستويات التنظيمية ومسمى العمل: انسخ المسار والمسمى من ورقة «دليل الهيكل والمسميات». ينظّف النظام فروقات الهمزات والمسافات تلقائياً.",
-    "10) عمود «معفى من البصمة» اختياري: اكتب (نعم) أو (لا) أو اتركه فارغاً.",
+    "9) المستويات التنظيمية ومسمى العمل: اختر بالتسلسل من القوائم المنسدلة المترابطة (الأول ← الثاني ← الثالث ← الرابع ← الخامس ← مسمى العمل)، أو راجع ورقة «دليل الهيكل والمسميات».",
+    "10) عمود «معفى من البصمة» اختياري: اختر (نعم) أو (لا) أو اتركه فارغاً.",
     "11) كل تحديث على موظف موجود يُسجّل تلقائياً في سجل التغييرات مع القيمة القديمة والجديدة.",
 ]
+
+_TEMPLATE_ROWS = 2000
+
+_STATIC_DROPDOWNS: dict[str, list[str]] = {
+    "is_biometric_exempt": ["لا", "نعم"],
+    "gender": ["ذكر", "أنثى"],
+    "marital_status": ["أعزب", "متزوج", "أخرى"],
+    "current_job_category": [
+        "الفئة الأولى",
+        "الفئة الثانية",
+        "الفئة الثالثة",
+        "الفئة الرابعة",
+        "الفئة الخامسة",
+    ],
+    "permanent_or_contract": ["مثبت", "متعاقد"],
+    "employment_status": [
+        "قائم على رأس عمله",
+        "إنهاء عقد",
+        "استقالة",
+        "بحكم المستقيل",
+        "نقل",
+        "نقل خارج ملاك",
+        "ندب",
+        "ندب من",
+        "انتهاء ندب",
+        "كف يد",
+        "تسريح تأديبي",
+        "إعارة",
+        "تحت الصرف",
+        "طرد",
+        "تقاعد",
+        "صرف من الخدمة",
+        "إجازة بأجر",
+        "تسريح طبي",
+        "إيفاد",
+        "وفاة",
+        "تكليف",
+        "نقص معلومات",
+    ],
+}
 
 
 def _build_org_guide_rows(
@@ -235,24 +269,246 @@ def _build_org_guide_rows(
     return rows
 
 
+def _add_list_validation(
+    ws,
+    col_letter: str,
+    formula: str,
+    *,
+    error_style: str = "stop",
+    error_title: str = "قيمة غير معتمدة",
+    error_msg: str = "يرجى اختيار قيمة صحيحة من القائمة المنسدلة.",
+) -> None:
+    dv = DataValidation(
+        type="list",
+        formula1=formula,
+        allow_blank=True,
+        errorStyle=error_style,
+        errorTitle=error_title,
+        error=error_msg,
+        showErrorMessage=True,
+    )
+    ws.add_data_validation(dv)
+    dv.add(f"{col_letter}2:{col_letter}{_TEMPLATE_ROWS + 1}")
+
+
+def _attach_template_dropdowns(
+    wb: Workbook,
+    ws,
+    col_letters: dict[str, str],
+    org_units: list[OrgUnit] | None,
+    job_titles: list[OrgUnitJobTitle] | None,
+    governorates: list[str] | None,
+    category_codes: list[str] | None,
+) -> None:
+    """يبني ورقة مخفية (_L) بالقوائم المنسدلة الثابتة والمترابطة للهياكل والمسميات."""
+    lk = wb.create_sheet("_L")
+    lk.sheet_state = "hidden"
+    next_col = 1
+
+    def write_single(header: str, values: list[str]) -> tuple[str, int] | None:
+        nonlocal next_col
+        clean_vals = [v for v in dict.fromkeys(values) if v]
+        if not clean_vals:
+            return None
+        c_idx = next_col
+        next_col += 1
+        lk.cell(row=1, column=c_idx, value=header)
+        for r_i, v in enumerate(clean_vals, start=2):
+            lk.cell(row=r_i, column=c_idx, value=v)
+        return get_column_letter(c_idx), len(clean_vals) + 1
+
+    def write_pairs(
+        header_k: str, header_v: str, pairs: set[tuple[str, str]]
+    ) -> tuple[str, str, int] | None:
+        nonlocal next_col
+        if not pairs:
+            return None
+        sorted_pairs = sorted(pairs, key=lambda x: (x[0], x[1]))
+        k_idx, v_idx = next_col, next_col + 1
+        next_col += 2
+        lk.cell(row=1, column=k_idx, value=header_k)
+        lk.cell(row=1, column=v_idx, value=header_v)
+        for r_i, (k, v) in enumerate(sorted_pairs, start=2):
+            lk.cell(row=r_i, column=k_idx, value=k)
+            lk.cell(row=r_i, column=v_idx, value=v)
+        return get_column_letter(k_idx), get_column_letter(v_idx), len(sorted_pairs) + 1
+
+    # 1) القوائم المنسدلة الثابتة
+    for field_name, options in _STATIC_DROPDOWNS.items():
+        if field_name not in col_letters:
+            continue
+        res = write_single(field_name, options)
+        if res:
+            c_let, end_r = res
+            _add_list_validation(
+                ws, col_letters[field_name], f"=_L!${c_let}$2:${c_let}${end_r}"
+            )
+
+    if governorates:
+        res = write_single("governorates", governorates)
+        if res:
+            c_let, end_r = res
+            rng = f"=_L!${c_let}$2:${c_let}${end_r}"
+            for gov_field in (
+                "work_governorate",
+                "civil_reg_governorate",
+                "residence_governorate",
+            ):
+                if gov_field in col_letters:
+                    _add_list_validation(
+                        ws,
+                        col_letters[gov_field],
+                        rng,
+                        error_style="stop" if gov_field == "work_governorate" else "warning",
+                    )
+
+    if category_codes and "appointment_category" in col_letters:
+        res = write_single("categories", category_codes)
+        if res:
+            c_let, end_r = res
+            _add_list_validation(
+                ws,
+                col_letters["appointment_category"],
+                f"=_L!${c_let}$2:${c_let}${end_r}",
+            )
+
+    # 2) القوائم المنسدلة المترابطة للمستويات التنظيمية (1 -> 2 -> 3 -> 4 -> 5) ومسمى العمل
+    if not org_units:
+        return
+
+    by_id = {u.id: u for u in org_units if u.is_active}
+
+    def unit_chain(u: OrgUnit) -> list[str]:
+        chain: list[str] = []
+        visited: set[int] = set()
+        cur: OrgUnit | None = u
+        while cur is not None and cur.id not in visited:
+            visited.add(cur.id)
+            chain.insert(0, cur.name_ar)
+            cur = by_id.get(cur.parent_id) if cur.parent_id else None
+        return chain
+
+    l1_set: set[str] = set()
+    l2_pairs: set[tuple[str, str]] = set()
+    l3_pairs: set[tuple[str, str]] = set()
+    l4_pairs: set[tuple[str, str]] = set()
+    l5_pairs: set[tuple[str, str]] = set()
+    title_pairs: set[tuple[str, str]] = set()
+
+    for u in by_id.values():
+        ch = unit_chain(u)
+        if len(ch) >= 1:
+            l1_set.add(ch[0])
+        if len(ch) >= 2:
+            l2_pairs.add((ch[0], ch[1]))
+        if len(ch) >= 3:
+            l3_pairs.add((f"{ch[0]}|{ch[1]}", ch[2]))
+        if len(ch) >= 4:
+            l4_pairs.add((f"{ch[0]}|{ch[1]}|{ch[2]}", ch[3]))
+        if len(ch) >= 5:
+            l5_pairs.add((f"{ch[0]}|{ch[1]}|{ch[2]}|{ch[3]}", ch[4]))
+
+    if job_titles:
+        for jt in job_titles:
+            if not jt.is_active or jt.org_unit_id not in by_id:
+                continue
+            ch = unit_chain(by_id[jt.org_unit_id])
+            padded = (ch + ["", "", "", "", ""])[:5]
+            title_pairs.add(("|".join(padded), jt.title_ar))
+
+    c1 = col_letters.get("org_level_1")
+    c2 = col_letters.get("org_level_2")
+    c3 = col_letters.get("org_level_3")
+    c4 = col_letters.get("org_level_4")
+    c5 = col_letters.get("org_level_5")
+    ct = col_letters.get("job_title_name")
+
+    if c1 and l1_set:
+        res1 = write_single("L1", sorted(l1_set))
+        if res1:
+            col_l1, end_1 = res1
+            _add_list_validation(
+                ws,
+                c1,
+                f"=_L!${col_l1}$2:${col_l1}${end_1}",
+                error_msg="يرجى اختيار المستوى التنظيمي الأول من القائمة.",
+            )
+
+    def bind_cascade(
+        target_col: str | None,
+        key_expr: str,
+        pairs: set[tuple[str, str]],
+        tag: str,
+        style: str = "warning",
+    ) -> None:
+        if not target_col or not pairs:
+            return
+        res = write_pairs(f"K_{tag}", f"V_{tag}", pairs)
+        if not res:
+            return
+        k_col, v_col, end_r = res
+        formula = (
+            f"=OFFSET(_L!${v_col}$2,"
+            f"MATCH({key_expr},_L!${k_col}$2:${k_col}${end_r},0)-1,0,"
+            f"COUNTIF(_L!${k_col}$2:${k_col}${end_r},{key_expr}),1)"
+        )
+        _add_list_validation(
+            ws,
+            target_col,
+            formula,
+            error_style=style,
+            error_msg="القيمة غير مطابقة للهيكل التنظيمي المختار؛ يرجى الاختيار من القائمة المنسدلة.",
+        )
+
+    if c1 and c2:
+        bind_cascade(c2, f"${c1}2", l2_pairs, "L2", style="stop")
+    if c1 and c2 and c3:
+        bind_cascade(c3, f'${c1}2&"|"&${c2}2', l3_pairs, "L3", style="stop")
+    if c1 and c2 and c3 and c4:
+        bind_cascade(c4, f'${c1}2&"|"&${c2}2&"|"&${c3}2', l4_pairs, "L4", style="stop")
+    if c1 and c2 and c3 and c4 and c5:
+        bind_cascade(c5, f'${c1}2&"|"&${c2}2&"|"&${c3}2&"|"&${c4}2', l5_pairs, "L5", style="stop")
+    if c1 and c2 and c3 and c4 and c5 and ct:
+        bind_cascade(
+            ct,
+            f'${c1}2&"|"&${c2}2&"|"&${c3}2&"|"&${c4}2&"|"&${c5}2',
+            title_pairs,
+            "TITLE",
+            style="warning",
+        )
+
+
 def build_template(
     org_units: list[OrgUnit] | None = None,
     job_titles: list[OrgUnitJobTitle] | None = None,
+    governorates: list[str] | None = None,
+    category_codes: list[str] | None = None,
 ) -> bytes:
     wb = Workbook()
     ws = wb.active
     ws.title = "الموظفون"
     ws.sheet_view.rightToLeft = True
+    ws.freeze_panes = "A2"
     header_fill = PatternFill(start_color="0B2E25", end_color="0B2E25", fill_type="solid")
     header_font = Font(bold=True, color="CEB682")
 
+    col_letters: dict[str, str] = {}
     for col, (name, (_, aliases)) in enumerate(COLUMNS.items(), start=1):
+        letter = get_column_letter(col)
+        col_letters[name] = letter
         cell = ws.cell(row=1, column=col, value=aliases[0])
         cell.font = header_font
         cell.fill = header_fill
+        ws.column_dimensions[letter].width = (
+            24 if name.startswith("org_level_") or name == "job_title_name" else 18
+        )
         if name in TEXT_FORMAT_FIELDS:
-            for r in range(2, 2002):
+            for r in range(2, _TEMPLATE_ROWS + 2):
                 ws.cell(row=r, column=col).number_format = "@"
+
+    _attach_template_dropdowns(
+        wb, ws, col_letters, org_units, job_titles, governorates, category_codes
+    )
 
     if org_units is not None:
         guide = wb.create_sheet("دليل الهيكل والمسميات")
@@ -295,20 +551,41 @@ def build_template(
     return workbook_bytes(wb)
 
 
-async def build_template_with_org(db: AsyncSession) -> bytes:
-    units = (
+async def build_template_with_org(db: AsyncSession, actor: User | None = None) -> bytes:
+    scope = await get_scope(db, actor) if actor is not None else None
+
+    units_q = select(OrgUnit).where(OrgUnit.is_active).order_by(OrgUnit.level_number, OrgUnit.id)
+    titles_q = (
+        select(OrgUnitJobTitle)
+        .where(OrgUnitJobTitle.is_active.is_(True))
+        .order_by(OrgUnitJobTitle.org_unit_id, OrgUnitJobTitle.id)
+    )
+    govs_q = select(Governorate.governorate_name_ar).order_by(Governorate.id)
+
+    if scope is not None:
+        units_q = units_q.where(scope.org_unit_filter())
+        if scope.visible_org_unit_ids:
+            titles_q = titles_q.where(
+                OrgUnitJobTitle.org_unit_id.in_(list(scope.visible_org_unit_ids))
+            )
+        else:
+            titles_q = titles_q.where(OrgUnitJobTitle.id == -1)
+        if scope.governorates:
+            govs_q = govs_q.where(Governorate.governorate_code.in_(list(scope.governorates)))
+        else:
+            govs_q = govs_q.where(Governorate.id == -1)
+
+    units = (await db.scalars(units_q)).all()
+    titles = (await db.scalars(titles_q)).all()
+    govs = (await db.scalars(govs_q)).all()
+    cats = (
         await db.scalars(
-            select(OrgUnit).where(OrgUnit.is_active).order_by(OrgUnit.level_number, OrgUnit.id)
+            select(AppointmentCategory.category_code).order_by(AppointmentCategory.id)
         )
     ).all()
-    titles = (
-        await db.scalars(
-            select(OrgUnitJobTitle)
-            .where(OrgUnitJobTitle.is_active.is_(True))
-            .order_by(OrgUnitJobTitle.org_unit_id, OrgUnitJobTitle.id)
-        )
-    ).all()
-    return await asyncio.to_thread(build_template, list(units), list(titles))
+    return await asyncio.to_thread(
+        build_template, list(units), list(titles), list(govs), list(cats)
+    )
 
 
 def build_template_csv() -> bytes:
@@ -645,12 +922,12 @@ def _convert(kind: str, raw, lk: Lookups):
             return "مثبت"
         if n.startswith("متعاقد") or n.startswith("عقد") or "ساعات" in n:
             return "متعاقد"
+        raise ValueError("القيمة يجب أن تكون: مثبت أو متعاقد")
     if kind == "emp_status":
         t = _clean_spaces(to_text(raw))
         if t is None:
             return None
-        return _EMPLOYMENT_STATUS_CANONICAL.get(_norm_ar(t), t)
-        raise ValueError("القيمة يجب أن تكون: مثبت أو متعاقد")
+        return normalize_employment_status(t)
     raise ValueError(f"نوع عمود غير معروف: {kind}")
 
 
@@ -681,7 +958,9 @@ def build_mapping(headers: list):
     )
     missing: list[str] = []
     if not has_identifier:
-        missing.append("عمود معرّف واحد على الأقل (كود الموظف أو الرقم الوطني أو رقم البصمة أو الاسم والهاتف)")
+        missing.append(
+            "عمود معرّف واحد على الأقل (كود الموظف أو الرقم الوطني أو رقم البصمة أو الاسم والهاتف)"
+        )
     return mapping, unmapped, missing
 
 
@@ -821,7 +1100,12 @@ def _validate_new_employee_required(
 ) -> None:
     def require(src_field: str, key: str) -> None:
         if not d.get(key) and src_field not in bad:
-            errs.append((LABEL[src_field], None, "REQUIRED_MISSING", f"{LABEL[src_field]} مطلوب للموظف الجديد"))
+            errs.append((
+                LABEL[src_field],
+                None,
+                "REQUIRED_MISSING",
+                f"{LABEL[src_field]} مطلوب للموظف الجديد",
+            ))
 
     require("work_governorate", "governorate_code")
     require("phone_number", "phone_number")
@@ -889,7 +1173,9 @@ async def analyze(
     nat_vals = {p.data["national_id"] for p in parsed if p.data.get("national_id")}
     bio_vals = {p.data["biometric_code"] for p in parsed if p.data.get("biometric_code")}
     code_vals = {p.data["_preset_code"] for p in parsed if p.data.get("_preset_code")}
-    serial_vals = {p.data["_preset_serial"] for p in parsed if p.data.get("_preset_serial") is not None}
+    serial_vals = {
+        p.data["_preset_serial"] for p in parsed if p.data.get("_preset_serial") is not None
+    }
     phone_vals = {p.data["phone_number"] for p in parsed if p.data.get("phone_number")}
 
     by_code: dict[str, Employee] = {}
@@ -970,7 +1256,8 @@ async def analyze(
                 fn_norm = _norm_ar(d["first_name"])
                 ln_norm = _norm_ar(d["last_name"])
                 phone_matches = [
-                    e for e in by_phone[phone]
+                    e
+                    for e in by_phone[phone]
                     if _norm_ar(e.first_name) == fn_norm and _norm_ar(e.last_name) == ln_norm
                 ]
                 if len(phone_matches) == 1:
@@ -993,11 +1280,25 @@ async def analyze(
 
             if scope is not None:
                 if not scope.allows(target_emp.governorate_code, target_emp.org_unit_id):
-                    errs.append(("محافظة العمل", target_emp.governorate_code, "OUT_OF_SCOPE", "الموظف خارج نطاق صلاحيتك"))
+                    errs.append((
+                        "محافظة العمل",
+                        target_emp.governorate_code,
+                        "OUT_OF_SCOPE",
+                        "الموظف خارج نطاق صلاحيتك",
+                    ))
                 new_gov = d.get("governorate_code") or target_emp.governorate_code
-                new_org = d.get("org_unit_id") if d.get("org_unit_id") is not None else target_emp.org_unit_id
+                new_org = (
+                    d.get("org_unit_id")
+                    if d.get("org_unit_id") is not None
+                    else target_emp.org_unit_id
+                )
                 if not scope.allows(new_gov, new_org):
-                    errs.append(("محافظة العمل", new_gov, "OUT_OF_SCOPE", "الموقع الجديد خارج نطاق صلاحيتك"))
+                    errs.append((
+                        "محافظة العمل",
+                        new_gov,
+                        "OUT_OF_SCOPE",
+                        "الموقع الجديد خارج نطاق صلاحيتك",
+                    ))
 
             if target_emp.employee_code:
                 if d.get("_preset_code") and d["_preset_code"] != target_emp.employee_code:
@@ -1018,7 +1319,10 @@ async def analyze(
                         "INVALID_VALUE",
                         f"لا يمكن تغيير فئة التعيين لموظف لديه كود معتمد ({target_emp.employee_code})",
                     ))
-            elif d.get("_preset_serial") is not None and d["_preset_serial"] != target_emp.global_serial_number:
+            elif (
+                d.get("_preset_serial") is not None
+                and d["_preset_serial"] != target_emp.global_serial_number
+            ):
                 errs.append((
                     LABEL["employee_code"],
                     d.get("_preset_code"),
@@ -1029,14 +1333,22 @@ async def analyze(
             eff_cat = d.get("appointment_category_code") or target_emp.appointment_category_code
             eff_cat_type = lk.category_types.get(eff_cat) if eff_cat else None
             eff_ptype = d.get("permanent_or_contract") or target_emp.permanent_or_contract
-            if d.get("permanent_or_contract") and eff_cat_type and d["permanent_or_contract"] != eff_cat_type:
+            if (
+                d.get("permanent_or_contract")
+                and eff_cat_type
+                and d["permanent_or_contract"] != eff_cat_type
+            ):
                 errs.append((
                     LABEL["permanent_or_contract"],
                     d["permanent_or_contract"],
                     "INVALID_VALUE",
                     f"تعارض: الفئة {eff_cat} تعني {eff_cat_type} بينما الخلية تقول {d['permanent_or_contract']}",
                 ))
-            elif d.get("appointment_category_code") and eff_cat_type and not d.get("permanent_or_contract"):
+            elif (
+                d.get("appointment_category_code")
+                and eff_cat_type
+                and not d.get("permanent_or_contract")
+            ):
                 if eff_ptype != eff_cat_type:
                     d["permanent_or_contract"] = eff_cat_type
 
@@ -1061,7 +1373,12 @@ async def analyze(
                 disp = f"{v:04d}" if key == "_preset_serial" else str(v)
                 owner = owner_map.get(v)
                 if owner is not None and owner.id != target_emp.id:
-                    errs.append((labels[key], disp, "DUPLICATE_IN_DB", f"{labels[key]} مسجل لموظف آخر ({owner.full_name_spaced})"))
+                    errs.append((
+                        labels[key],
+                        disp,
+                        "DUPLICATE_IN_DB",
+                        f"{labels[key]} مسجل لموظف آخر ({owner.full_name_spaced})",
+                    ))
                     is_dup = True
                 elif v in seen_in_file[key]:
                     errs.append((
@@ -1093,7 +1410,12 @@ async def analyze(
                     continue
                 disp = f"{v:04d}" if key == "_preset_serial" else str(v)
                 if v in owner_map:
-                    errs.append((labels[key], disp, "DUPLICATE_IN_DB", f"{labels[key]} مسجل مسبقاً في النظام"))
+                    errs.append((
+                        labels[key],
+                        disp,
+                        "DUPLICATE_IN_DB",
+                        f"{labels[key]} مسجل مسبقاً في النظام",
+                    ))
                     is_dup = True
                 elif v in seen_in_file[key]:
                     errs.append((
@@ -1120,7 +1442,8 @@ async def analyze(
     info["new_rows"] = new_count
     info["update_rows"] = update_count
     info["org_unlinked_rows"] = sum(
-        1 for p in parsed
+        1
+        for p in parsed
         if p.data.get("org_levels_import_raw") and not p.data.get("org_unit_id")
     )
     return out
@@ -1180,7 +1503,9 @@ async def insert_valid(db: AsyncSession, valid: list[tuple[int, dict]], actor_id
             auto_serials = list(
                 (
                     await db.scalars(
-                        text("select nextval('employee_global_serial_seq') from generate_series(1, :n)"),
+                        text(
+                            "select nextval('employee_global_serial_seq') from generate_series(1, :n)"
+                        ),
                         {"n": need_auto_count},
                     )
                 ).all()
@@ -1265,15 +1590,18 @@ async def insert_valid(db: AsyncSession, valid: list[tuple[int, dict]], actor_id
             chunk = target_ids[i:i + INSERT_BATCH]
             for q_emp_id, q_lvl in (
                 await db.execute(
-                    select(EmployeeQualification.employee_id, EmployeeQualification.qualification_level)
-                    .where(EmployeeQualification.employee_id.in_(chunk))
+                    select(
+                        EmployeeQualification.employee_id,
+                        EmployeeQualification.qualification_level,
+                    ).where(EmployeeQualification.employee_id.in_(chunk))
                 )
             ).all():
                 existing_quals.setdefault(q_emp_id, set()).add(norm_text(q_lvl))
             for t_emp_id, t_name in (
                 await db.execute(
-                    select(EmployeeTraining.employee_id, EmployeeTraining.course_name)
-                    .where(EmployeeTraining.employee_id.in_(chunk))
+                    select(EmployeeTraining.employee_id, EmployeeTraining.course_name).where(
+                        EmployeeTraining.employee_id.in_(chunk)
+                    )
                 )
             ).all():
                 existing_trainings.setdefault(t_emp_id, set()).add(norm_text(t_name))

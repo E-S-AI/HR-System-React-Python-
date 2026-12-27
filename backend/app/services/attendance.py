@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from fastapi import HTTPException
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.text import norm_search, to_ascii_digits
@@ -27,6 +27,7 @@ from app.models import (
 )
 from app.models.attendance import AttendanceRecord, AttendanceSyncLog, BiometricDevice
 from app.services.excel_utils import clean_cell, norm_text, read_table, to_date, to_text
+from app.services.scope import get_scope
 from app.services.work_schedules import schedule_on
 
 # Weekend: Friday + Saturday
@@ -424,12 +425,50 @@ LATE_CUTOFF = time(8, 20)
 EARLY_LEAVE_CUTOFF_SHORT = time(14, 40)   # fallback when no WorkSchedule exists
 
 
+_INACTIVE_STATUS_PATTERNS = (
+    "%منتهي%",
+    "%انهاء%",
+    "%إنهاء%",
+    "%انتهاء%",
+    "%مستقيل%",
+    "%استقال%",
+    "%منقول%",
+    "%نقل%",
+    "%تقاعد%",
+    "%متقاعد%",
+    "%مفصول%",
+    "%فصل%",
+    "%وفا%",
+    "%متوف%",
+    "%ايقاف%",
+    "%إيقاف%",
+    "%موقوف%",
+    "%مجمد%",
+    "%كف يد%",
+    "%صرف من الخدمة%",
+)
+
+
 def _on_duty_clause():
-    """يشمل فقط الموظفين الذين حالتهم على رأس عمله / عملها (بهمزة أو بدون همزة)."""
+    """يشمل الموظفين الفعّالين على رأس عملهم ويستبعد الحالات غير النشطة فقط."""
     return or_(
         Employee.employment_status.is_(None),
-        Employee.employment_status == "على رأس عمله",
+        func.trim(Employee.employment_status) == "",
+        and_(*[~Employee.employment_status.ilike(pat) for pat in _INACTIVE_STATUS_PATTERNS]),
     )
+
+
+async def _assert_record_in_scope(
+    db: AsyncSession, actor: User | None, rec: AttendanceRecord
+) -> None:
+    if actor is None:
+        return
+    scope = await get_scope(db, actor)
+    if scope is None:
+        return
+    emp = await db.get(Employee, rec.employee_id) if rec.employee_id else None
+    if emp is None or not scope.allows(emp.governorate_code, emp.org_unit_id):
+        raise HTTPException(status_code=404, detail="سجل الحضور غير موجود")
 
 
 async def _is_holiday(db: AsyncSession, d: date) -> bool:
@@ -736,10 +775,16 @@ async def list_records(
     status: str | None = None,
     limit: int = 200,
     offset: int = 0,
+    actor: User | None = None,
 ) -> list[AttendanceRecord]:
-    q = select(AttendanceRecord).order_by(
-        AttendanceRecord.attendance_date.desc(), AttendanceRecord.id
+    scope = await get_scope(db, actor) if actor is not None else None
+    q = (
+        select(AttendanceRecord, Employee.full_name_spaced, Employee.employee_code)
+        .outerjoin(Employee, Employee.id == AttendanceRecord.employee_id)
+        .order_by(AttendanceRecord.attendance_date.desc(), AttendanceRecord.id)
     )
+    if scope is not None:
+        q = q.where(AttendanceRecord.employee_id.is_not(None), scope.employee_filter())
     if date_from:
         q = q.where(AttendanceRecord.attendance_date >= date_from)
     if date_to:
@@ -749,13 +794,23 @@ async def list_records(
     if status:
         q = q.where(AttendanceRecord.final_system_status == status)
     q = q.limit(limit).offset(offset)
-    return list((await db.scalars(q)).all())
+
+    rows = (await db.execute(q)).all()
+    results: list[AttendanceRecord] = []
+    for rec, emp_name, emp_code in rows:
+        rec.employee_name = emp_name
+        rec.employee_code = emp_code
+        results.append(rec)
+    return results
 
 
-async def get_record(db: AsyncSession, record_id: int) -> AttendanceRecord:
+async def get_record(
+    db: AsyncSession, record_id: int, actor: User | None = None
+) -> AttendanceRecord:
     rec = await db.get(AttendanceRecord, record_id)
     if rec is None:
         raise HTTPException(status_code=404, detail="سجل الحضور غير موجود")
+    await _assert_record_in_scope(db, actor, rec)
     return rec
 
 
@@ -773,6 +828,7 @@ async def review_record(
     )
     if rec is None:
         raise HTTPException(status_code=404, detail="سجل الحضور غير موجود")
+    await _assert_record_in_scope(db, actor, rec)
     rec.final_system_status = final_system_status
     rec.review_notes = review_notes
     rec.reviewed_by_user_id = actor.id
@@ -814,12 +870,15 @@ async def build_attendance_report(
     org_unit_id: int | None = None,
     employee_id: int | None = None,
     status: str | None = None,
+    actor: User | None = None,
 ) -> bytes:
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter
 
     from app.services.excel_utils import put_cell, workbook_bytes
+
+    scope = await get_scope(db, actor) if actor is not None else None
 
     q = (
         select(AttendanceRecord, Employee)
@@ -829,6 +888,8 @@ async def build_attendance_report(
             AttendanceRecord.attendance_date <= date_to,
         )
     )
+    if scope is not None:
+        q = q.where(scope.employee_filter())
     if governorate_code:
         q = q.where(Employee.governorate_code == governorate_code)
     if org_unit_id is not None:
@@ -852,9 +913,9 @@ async def build_attendance_report(
 
     rows.sort(key=_sort_key)
 
-    # جلب السجلات غير المرتبطة لنفس الفترة في ورقة مستقلة للمراجعة
+    # جلب السجلات غير المرتبطة لنفس الفترة في ورقة مستقلة للمراجعة (للمركزية فقط)
     unmapped_rows = []
-    if not governorate_code and org_unit_id is None and employee_id is None:
+    if scope is None and not governorate_code and org_unit_id is None and employee_id is None:
         unmapped_rows = list(
             (
                 await db.scalars(
@@ -1056,6 +1117,7 @@ async def build_violations_report(
     governorate_code: str | None = None,
     org_unit_id: int | None = None,
     employee_id: int | None = None,
+    actor: User | None = None,
 ) -> bytes:
     """
     يبني ملف Excel للمخالفات (الغياب غير المبرر، التأخير الصباحي، الانصراف المبكر)
@@ -1072,13 +1134,17 @@ async def build_violations_report(
     if (date_to - date_from).days > 366:
         raise HTTPException(status_code=422, detail="الحد الأقصى لفترة التقرير هو سنة واحدة")
 
-    # 1) الموظفون على رأس عملهم وغير المعفيين من البصمة ضمن الفلاتر
+    scope = await get_scope(db, actor) if actor is not None else None
+
+    # 1) الموظفون على رأس عملهم وغير المعفيين من البصمة ضمن الفلاتر والنطاق
     emp_q = select(Employee).where(
         Employee.state_start_date <= date_to,
         or_(Employee.termination_date.is_(None), Employee.termination_date >= date_from),
         _on_duty_clause(),
-        Employee.is_biometric_exempt.is_(False),
+        Employee.is_biometric_exempt.is_not(True),
     )
+    if scope is not None:
+        emp_q = emp_q.where(scope.employee_filter())
     if governorate_code:
         emp_q = emp_q.where(Employee.governorate_code == governorate_code)
     if org_unit_id is not None:
@@ -1373,17 +1439,22 @@ async def no_punch_72h(
     db: AsyncSession,
     governorate_code: str | None = None,
     org_unit_id: int | None = None,
+    actor: User | None = None,
 ) -> list[dict]:
     """الموظفون على رأس عملهم وغير المعفيين بلا بصمة خلال 72 ساعة (باستعلامات مجمّعة بلا N+1)."""
     now = datetime.now(timezone.utc)
     window_start = now - timedelta(hours=72)
     window_date = window_start.date()
 
+    scope = await get_scope(db, actor) if actor is not None else None
+
     emp_q = select(Employee).where(
         Employee.termination_date.is_(None),
         _on_duty_clause(),
-        Employee.is_biometric_exempt.is_(False),
+        Employee.is_biometric_exempt.is_not(True),
     )
+    if scope is not None:
+        emp_q = emp_q.where(scope.employee_filter())
     if governorate_code:
         emp_q = emp_q.where(Employee.governorate_code == governorate_code)
     if org_unit_id is not None:
@@ -1453,6 +1524,7 @@ async def no_punch_72h(
                 "full_name_spaced": emp.full_name_spaced,
                 "employee_code": emp.employee_code,
                 "governorate_code": emp.governorate_code,
+                "org_unit_id": emp.org_unit_id,
                 "biometric_code": emp.biometric_code,
                 "last_punch_at": last_dt,
                 "hours_since_last_punch": hours_since,

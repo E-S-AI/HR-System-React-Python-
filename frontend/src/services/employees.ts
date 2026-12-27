@@ -1,6 +1,8 @@
 import { api } from '../lib/api';
 import type {
   ChangeLogRead,
+  CodeRegeneratePayload,
+  CodeRegenerateResult,
   EmployeeCreate,
   EmployeeCreated,
   EmployeeDetail,
@@ -74,3 +76,13 @@ export async function assignAppointmentCategory(
   return res.data;
 }
 
+export async function regenerateEmployeeCode(
+  employeeId: number,
+  payload: CodeRegeneratePayload
+): Promise<CodeRegenerateResult> {
+  const res = await api.post<CodeRegenerateResult>(
+    `/employees/${employeeId}/regenerate-code`,
+    payload
+  );
+  return res.data;
+}

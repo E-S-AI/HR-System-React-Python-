@@ -33,6 +33,7 @@ import type { UserRead } from '../../types/admin';
 import type { EmployeeRead } from '../../types/employee';
 import type { OrgUnit, Governorate } from '../../types/org';
 import { useLabels } from '../../context/LabelsContext';
+import { useAuth } from '../../context/AuthContext';
 
 const ROLE_LABELS_AR: Record<string, string> = {
   CENTRAL_ADMIN: 'مسؤول النظام',
@@ -41,9 +42,29 @@ const ROLE_LABELS_AR: Record<string, string> = {
   EMPLOYEE: 'موظف',
 };
 
+type UserRow = UserRead & {
+  employee_name?: string | null;
+  employee_code?: string | null;
+};
+
+function normAr(val: string | null | undefined): string {
+  if (!val) return '';
+  return toAsciiDigits(val)
+    .toLowerCase()
+    .replace(/[\u064B-\u065F\u0670\u0640\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '')
+    .replace(/[أإآٱ]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/ة/g, 'ه')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export function UsersScopesTab() {
   const { getLabel } = useLabels();
-  const [users, setUsers] = useState<UserRead[]>([]);
+  const { hasRole } = useAuth();
+  const isAdmin = hasRole('CENTRAL_ADMIN');
+
+  const [users, setUsers] = useState<UserRow[]>([]);
   const [employees, setEmployees] = useState<EmployeeRead[]>([]);
   const [orgUnits, setOrgUnits] = useState<OrgUnit[]>([]);
   const [governorates, setGovernorates] = useState<Governorate[]>([]);
@@ -60,6 +81,8 @@ export function UsersScopesTab() {
   const [showCreate, setShowCreate] = useState(false);
   const [createType, setCreateType] = useState<'employee' | 'staff'>('employee');
   const [empSearch, setEmpSearch] = useState('');
+  const [empResults, setEmpResults] = useState<EmployeeRead[]>([]);
+  const [empSearching, setEmpSearching] = useState(false);
   const [selectedEmp, setSelectedEmp] = useState<EmployeeRead | null>(null);
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
@@ -71,7 +94,7 @@ export function UsersScopesTab() {
   const [createdPin, setCreatedPin] = useState<string | null>(null);
 
   // Scopes modal
-  const [scopesUser, setScopesUser] = useState<UserRead | null>(null);
+  const [scopesUser, setScopesUser] = useState<UserRow | null>(null);
   const [userScopes, setUserScopes] = useState<any[]>([]);
   const [scopesLoading, setScopesLoading] = useState(false);
   const [scopeOrgUnit, setScopeOrgUnit] = useState('');
@@ -108,19 +131,52 @@ export function UsersScopesTab() {
       fetchEmployees({ limit: 200 })
         .then(setEmployees)
         .catch(() => {}),
-      fetchOrgUnits()
-        .then(setOrgUnits)
-        .catch(() => {}),
-      fetchGovernorates()
-        .then(setGovernorates)
-        .catch(() => {}),
+      ...(isAdmin
+        ? [
+            fetchOrgUnits()
+              .then(setOrgUnits)
+              .catch(() => {}),
+            fetchGovernorates()
+              .then(setGovernorates)
+              .catch(() => {}),
+          ]
+        : []),
     ]);
-  }, []);
+  }, [isAdmin]);
 
   useEffect(() => {
     loadUsers();
     loadAuxData();
   }, [loadUsers, loadAuxData]);
+
+  // بحث مباشر من السيرفر في كامل قاعدة الموظفين (المسموحين ضمن النطاق) عند إنشاء حساب موظف
+  useEffect(() => {
+    if (!showCreate || (isAdmin && createType !== 'employee')) return;
+    const q = toAsciiDigits(empSearch).trim();
+    if (!q) {
+      setEmpResults([]);
+      setEmpSearching(false);
+      return;
+    }
+
+    let cancelled = false;
+    setEmpSearching(true);
+    const timer = setTimeout(async () => {
+      try {
+        const data = await fetchEmployees({ search: q, limit: 30 });
+        if (!cancelled) setEmpResults(data);
+      } catch {
+        if (!cancelled) setEmpResults([]);
+      } finally {
+        if (!cancelled) setEmpSearching(false);
+      }
+    }, 300);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [empSearch, showCreate, createType, isAdmin]);
 
   const employeeMap = useMemo(() => {
     const map = new Map<number, EmployeeRead>();
@@ -129,26 +185,46 @@ export function UsersScopesTab() {
   }, [employees]);
 
   const filteredUsers = useMemo(() => {
-    const q = toAsciiDigits(userSearch).trim().toLowerCase();
+    const rawQ = toAsciiDigits(userSearch).trim().toLowerCase();
+    const normQ = normAr(userSearch);
+    const words = normQ ? normQ.split(' ') : [];
+    const compactQ = normQ.replace(/\s+/g, '');
+    const digitsQ = rawQ.replace(/\D+/g, '');
+
     return users.filter((u) => {
-      if (roleFilter && !u.roles.includes(roleFilter)) return false;
+      if (isAdmin && roleFilter && !u.roles.includes(roleFilter)) return false;
       if (statusFilter === 'active' && !u.is_active) return false;
       if (statusFilter === 'inactive' && u.is_active) return false;
       if (statusFilter === 'locked' && !u.locked_until) return false;
 
-      if (q) {
+      if (rawQ) {
         const emp = u.employee_id ? employeeMap.get(u.employee_id) : undefined;
-        const matchPhone = (u.phone_number || '').toLowerCase().includes(q);
-        const matchId = String(u.id) === q || String(u.employee_id || '') === q;
-        const matchEmpName = (emp?.full_name_spaced || '').toLowerCase().includes(q);
-        const matchEmpCode = (emp?.employee_code || '').toLowerCase().includes(q);
+        const empName = u.employee_name || emp?.full_name_spaced || '';
+        const empCode = u.employee_code || emp?.employee_code || '';
+        const phoneStr = toAsciiDigits(u.phone_number || '').toLowerCase();
+        const phoneDigits = phoneStr.replace(/\D+/g, '');
+
+        const matchPhone =
+          phoneStr.includes(rawQ) ||
+          (digitsQ.length >= 3 && phoneDigits.includes(digitsQ));
+        const matchId = String(u.id) === rawQ || String(u.employee_id || '') === rawQ;
+        const matchEmpCode = empCode.toLowerCase().includes(rawQ);
+
+        const normEmpName = normAr(empName);
+        const matchEmpName =
+          Boolean(normEmpName) &&
+          ((words.length > 0 && words.every((w) => normEmpName.includes(w))) ||
+            (compactQ.length >= 2 && normEmpName.replace(/\s+/g, '').includes(compactQ)));
+
         if (!matchPhone && !matchId && !matchEmpName && !matchEmpCode) return false;
       }
       return true;
     });
-  }, [users, userSearch, roleFilter, statusFilter, employeeMap]);
+  }, [users, userSearch, roleFilter, statusFilter, employeeMap, isAdmin]);
 
-  const hasActiveFilter = Boolean(userSearch.trim() || roleFilter || statusFilter !== 'all');
+  const hasActiveFilter = Boolean(
+    userSearch.trim() || (isAdmin && roleFilter) || statusFilter !== 'all'
+  );
 
   const roleLabel = (code: string) => ROLE_LABELS_AR[code] || getLabel('roles', code) || code;
 
@@ -156,6 +232,8 @@ export function UsersScopesTab() {
     setShowCreate(true);
     setCreateType('employee');
     setEmpSearch('');
+    setEmpResults([]);
+    setEmpSearching(false);
     setSelectedEmp(null);
     setPhone('');
     setPassword('');
@@ -168,7 +246,7 @@ export function UsersScopesTab() {
   };
 
   const handleCreate = async () => {
-    if (createType === 'employee') {
+    if (!isAdmin || createType === 'employee') {
       if (!selectedEmp || !password.trim()) {
         setErrorMsg('الموظف وكلمة السر مطلوبان.');
         return;
@@ -225,7 +303,8 @@ export function UsersScopesTab() {
     }
   };
 
-  const openScopes = async (user: UserRead) => {
+  const openScopes = async (user: UserRow) => {
+    if (!isAdmin) return;
     setScopesUser(user);
     setScopesLoading(true);
     setErrorMsg(null);
@@ -240,7 +319,7 @@ export function UsersScopesTab() {
   };
 
   const handleAddScope = async () => {
-    if (!scopesUser || (!scopeOrgUnit && !scopeGov)) {
+    if (!isAdmin || !scopesUser || (!scopeOrgUnit && !scopeGov)) {
       setErrorMsg('حدد وحدة تنظيمية أو محافظة.');
       return;
     }
@@ -265,7 +344,7 @@ export function UsersScopesTab() {
   };
 
   const handleRemoveScope = async (scopeId: number) => {
-    if (!scopesUser) return;
+    if (!isAdmin || !scopesUser) return;
     if (!confirm('هل أنت متأكد من إزالة هذه الصلاحية؟')) return;
     setDeletingScopeId(scopeId);
     setErrorMsg(null);
@@ -294,6 +373,7 @@ export function UsersScopesTab() {
   };
 
   const handleReset2fa = async (userId: number) => {
+    if (!isAdmin) return;
     setResetting2fa(userId);
     setErrorMsg(null);
     try {
@@ -358,17 +438,6 @@ export function UsersScopesTab() {
     }
   };
 
-  const filteredEmp = useMemo(() => {
-    const q = toAsciiDigits(empSearch).trim().toLowerCase();
-    if (!q) return [];
-    return employees.filter(
-      (e) =>
-        e.full_name_spaced.toLowerCase().includes(q) ||
-        (e.employee_code || '').toLowerCase().includes(q) ||
-        (e.phone_number || '').toLowerCase().includes(q)
-    );
-  }, [empSearch, employees]);
-
   return (
     <div className="space-y-6">
       {errorMsg && (
@@ -390,7 +459,7 @@ export function UsersScopesTab() {
           <div className="flex items-center gap-2">
             <User className="w-5 h-5 text-[#9E824C]" />
             <h3 className="text-sm font-extrabold text-[#0B2E25]">
-              قائمة المستخدمين ({filteredUsers.length}
+              {isAdmin ? 'قائمة المستخدمين' : 'حسابات موظفي الفرعية'} ({filteredUsers.length}
               {hasActiveFilter ? ` من أصل ${users.length}` : ''})
             </h3>
           </div>
@@ -400,13 +469,13 @@ export function UsersScopesTab() {
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0B2E25] hover:bg-[#114235] text-[#CEB682] border border-[#BBA168] text-xs font-bold cursor-pointer"
           >
             <Plus className="w-4 h-4" />
-            <span>إضافة مستخدم</span>
+            <span>{isAdmin ? 'إضافة مستخدم' : 'إنشاء حساب موظف'}</span>
           </button>
         </div>
 
         {/* Search & Filters Bar */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 bg-[#FAF7F0] p-3 rounded-xl border border-[#BBA168]/40">
-          <div className="relative lg:col-span-6">
+          <div className={`relative ${isAdmin ? 'lg:col-span-6' : 'lg:col-span-8'}`}>
             <Search className="w-4 h-4 text-[#9E824C] absolute right-3 top-2.5" />
             <input
               type="text"
@@ -427,21 +496,23 @@ export function UsersScopesTab() {
             )}
           </div>
 
-          <div className="lg:col-span-3">
-            <select
-              value={roleFilter}
-              onChange={(e) => setRoleFilter(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white focus:border-[#0B2E25] focus:outline-none text-xs font-bold"
-            >
-              <option value="">كل الأدوار</option>
-              <option value="CENTRAL_ADMIN">مسؤول النظام</option>
-              <option value="CENTRAL_HR">موارد بشرية مركزية</option>
-              <option value="DIRECTORATE_HR">موارد بشرية فرعية</option>
-              <option value="EMPLOYEE">موظف</option>
-            </select>
-          </div>
+          {isAdmin && (
+            <div className="lg:col-span-3">
+              <select
+                value={roleFilter}
+                onChange={(e) => setRoleFilter(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white focus:border-[#0B2E25] focus:outline-none text-xs font-bold"
+              >
+                <option value="">كل الأدوار</option>
+                <option value="CENTRAL_ADMIN">مسؤول النظام</option>
+                <option value="CENTRAL_HR">موارد بشرية مركزية</option>
+                <option value="DIRECTORATE_HR">موارد بشرية فرعية</option>
+                <option value="EMPLOYEE">موظف</option>
+              </select>
+            </div>
+          )}
 
-          <div className="lg:col-span-3 flex gap-2">
+          <div className={`${isAdmin ? 'lg:col-span-3' : 'lg:col-span-4'} flex gap-2`}>
             <select
               value={statusFilter}
               onChange={(e) =>
@@ -499,6 +570,8 @@ export function UsersScopesTab() {
               <tbody>
                 {filteredUsers.map((u, idx) => {
                   const linkedEmp = u.employee_id ? employeeMap.get(u.employee_id) : undefined;
+                  const empName = u.employee_name || linkedEmp?.full_name_spaced;
+                  const empCode = u.employee_code || linkedEmp?.employee_code;
                   return (
                     <tr key={u.id} className={idx % 2 === 0 ? 'bg-white' : 'bg-[#FAF7F0]'}>
                       <td className="px-3 py-2 font-mono">{u.id}</td>
@@ -506,14 +579,12 @@ export function UsersScopesTab() {
                         {u.phone_number}
                       </td>
                       <td className="px-3 py-2">
-                        {linkedEmp ? (
+                        {empName ? (
                           <div>
-                            <span className="font-bold text-[#0B2E25]">
-                              {linkedEmp.full_name_spaced}
-                            </span>
-                            {linkedEmp.employee_code && (
+                            <span className="font-bold text-[#0B2E25]">{empName}</span>
+                            {empCode && (
                               <span className="text-[10px] text-slate-500 font-mono mr-1.5">
-                                ({linkedEmp.employee_code})
+                                ({empCode})
                               </span>
                             )}
                           </div>
@@ -558,14 +629,16 @@ export function UsersScopesTab() {
                       </td>
                       <td className="px-3 py-2">
                         <div className="flex gap-1 flex-wrap">
-                          <button
-                            type="button"
-                            onClick={() => openScopes(u)}
-                            className="px-1.5 py-1 rounded bg-indigo-700 text-white text-[10px] font-bold hover:bg-indigo-800 cursor-pointer"
-                            title="إدارة النطاقات والصلاحيات"
-                          >
-                            <Shield className="w-3 h-3 inline" />
-                          </button>
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              onClick={() => openScopes(u)}
+                              className="px-1.5 py-1 rounded bg-indigo-700 text-white text-[10px] font-bold hover:bg-indigo-800 cursor-pointer"
+                              title="إدارة النطاقات والصلاحيات"
+                            >
+                              <Shield className="w-3 h-3 inline" />
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => {
@@ -587,15 +660,17 @@ export function UsersScopesTab() {
                           >
                             <RefreshCw className="w-3 h-3 inline" />
                           </button>
-                          <button
-                            type="button"
-                            disabled={resetting2fa === u.id}
-                            onClick={() => handleReset2fa(u.id)}
-                            className="px-1.5 py-1 rounded bg-purple-700 text-white text-[10px] font-bold hover:bg-purple-800 disabled:opacity-50 cursor-pointer"
-                            title="إعادة ضبط Google Authenticator (2FA)"
-                          >
-                            2FA
-                          </button>
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              disabled={resetting2fa === u.id}
+                              onClick={() => handleReset2fa(u.id)}
+                              className="px-1.5 py-1 rounded bg-purple-700 text-white text-[10px] font-bold hover:bg-purple-800 disabled:opacity-50 cursor-pointer"
+                              title="إعادة ضبط Google Authenticator (2FA)"
+                            >
+                              2FA
+                            </button>
+                          )}
                           {u.locked_until && (
                             <button
                               type="button"
@@ -640,7 +715,9 @@ export function UsersScopesTab() {
         <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
           <div className="bg-white rounded-2xl border-2 border-[#BBA168] p-6 max-w-md w-full space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex items-start justify-between">
-              <h3 className="text-base font-extrabold text-[#0B2E25]">إنشاء حساب جديد</h3>
+              <h3 className="text-base font-extrabold text-[#0B2E25]">
+                {isAdmin ? 'إنشاء حساب جديد' : 'إنشاء حساب موظف'}
+              </h3>
               <button
                 type="button"
                 onClick={() => setShowCreate(false)}
@@ -664,28 +741,40 @@ export function UsersScopesTab() {
               </div>
             )}
 
-            <div className="flex gap-3">
-              <label className="flex items-center gap-1.5 text-xs font-bold text-[#0B2E25] cursor-pointer">
-                <input
-                  type="radio"
-                  checked={createType === 'employee'}
-                  onChange={() => setCreateType('employee')}
-                  className="accent-[#0B2E25]"
-                />
-                حساب موظف
-              </label>
-              <label className="flex items-center gap-1.5 text-xs font-bold text-[#0B2E25] cursor-pointer">
-                <input
-                  type="radio"
-                  checked={createType === 'staff'}
-                  onChange={() => setCreateType('staff')}
-                  className="accent-[#0B2E25]"
-                />
-                حساب إداري / HR
-              </label>
-            </div>
+            {isAdmin ? (
+              <div className="flex gap-3">
+                <label className="flex items-center gap-1.5 text-xs font-bold text-[#0B2E25] cursor-pointer">
+                  <input
+                    type="radio"
+                    checked={createType === 'employee'}
+                    onChange={() => {
+                      setCreateType('employee');
+                      setEmpResults([]);
+                    }}
+                    className="accent-[#0B2E25]"
+                  />
+                  حساب موظف
+                </label>
+                <label className="flex items-center gap-1.5 text-xs font-bold text-[#0B2E25] cursor-pointer">
+                  <input
+                    type="radio"
+                    checked={createType === 'staff'}
+                    onChange={() => {
+                      setCreateType('staff');
+                      setEmpResults([]);
+                    }}
+                    className="accent-[#0B2E25]"
+                  />
+                  حساب إداري / HR
+                </label>
+              </div>
+            ) : (
+              <p className="text-[11px] font-semibold text-slate-600 bg-[#FAF7F0] border border-[#BBA168]/40 rounded-xl px-3 py-2">
+                إنشاء حساب دخول لموظف ضمن نطاق فرعيتك فقط.
+              </p>
+            )}
 
-            {createType === 'employee' ? (
+            {!isAdmin || createType === 'employee' ? (
               <div>
                 <label className="block text-xs font-bold mb-1.5 text-[#0B2E25]">
                   اختر الموظف *
@@ -695,27 +784,40 @@ export function UsersScopesTab() {
                     type="text"
                     value={empSearch}
                     onChange={(e) => setEmpSearch(e.target.value)}
-                    placeholder="ابحث بالاسم أو الكود أو رقم الهاتف..."
+                    placeholder="ابحث بالاسم أو الكود أو الرقم الوطني أو الهاتف أو البصمة..."
                     className="w-full px-3 py-2 border-2 border-[#BBA168]/40 rounded-xl text-xs focus:border-[#9E824C] focus:outline-none"
                   />
-                  {empSearch && filteredEmp.length > 0 && (
-                    <div className="absolute top-full left-0 right-0 mt-1 bg-white border-2 border-[#BBA168] rounded-xl max-h-36 overflow-y-auto z-10 shadow-md">
-                      {filteredEmp.slice(0, 20).map((e) => (
-                        <button
-                          key={e.id}
-                          type="button"
-                          onClick={() => {
-                            setSelectedEmp(e);
-                            setEmpSearch('');
-                          }}
-                          className="w-full px-3 py-1.5 text-right text-xs hover:bg-[#FAF7F0] border-b border-[#BBA168]/20 cursor-pointer"
-                        >
-                          <span className="font-bold">{e.full_name_spaced}</span>
-                          <span className="text-slate-500 mr-2">
-                            ({e.employee_code || '—'})
-                          </span>
-                        </button>
-                      ))}
+                  {empSearch.trim() && (
+                    <div className="absolute top-full left-0 right-0 mt-1 bg-white border-2 border-[#BBA168] rounded-xl max-h-48 overflow-y-auto z-20 shadow-md">
+                      {empSearching ? (
+                        <div className="px-3 py-2.5 text-center text-xs text-slate-500">
+                          جاري البحث...
+                        </div>
+                      ) : empResults.length === 0 ? (
+                        <div className="px-3 py-2.5 text-center text-xs text-slate-500">
+                          لا يوجد موظف مطابق لـ «{empSearch.trim()}»
+                        </div>
+                      ) : (
+                        empResults.map((e) => (
+                          <button
+                            key={e.id}
+                            type="button"
+                            onClick={() => {
+                              setSelectedEmp(e);
+                              setEmpSearch('');
+                              setEmpResults([]);
+                            }}
+                            className="w-full px-3 py-2 text-right text-xs hover:bg-[#FAF7F0] border-b border-[#BBA168]/20 flex items-center justify-between gap-2 cursor-pointer"
+                          >
+                            <span className="font-bold text-[#0B2E25]">
+                              {e.full_name_spaced}
+                            </span>
+                            <span className="text-[11px] text-slate-500 font-mono shrink-0">
+                              {e.employee_code || e.phone_number || `#${e.id}`}
+                            </span>
+                          </button>
+                        ))
+                      )}
                     </div>
                   )}
                 </div>
@@ -723,7 +825,7 @@ export function UsersScopesTab() {
                   <div className="mt-2 p-2 bg-[#FAF7F0] rounded-lg text-xs flex items-center justify-between">
                     <span>
                       <span className="font-bold">{selectedEmp.full_name_spaced}</span> -{' '}
-                      {selectedEmp.employee_code || '—'}
+                      {selectedEmp.employee_code || selectedEmp.phone_number || `#${selectedEmp.id}`}
                     </span>
                     <button
                       type="button"
@@ -860,8 +962,8 @@ export function UsersScopesTab() {
         </div>
       )}
 
-      {/* Scopes Modal */}
-      {scopesUser && (
+      {/* Scopes Modal (CENTRAL_ADMIN only) */}
+      {isAdmin && scopesUser && (
         <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
           <div className="bg-white rounded-2xl border-2 border-[#BBA168] p-6 max-w-md w-full space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex items-start justify-between">

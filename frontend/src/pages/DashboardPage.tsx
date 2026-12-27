@@ -41,6 +41,7 @@ export function DashboardPage() {
   }, []);
 
   const isHrOrAdmin = hasRole('CENTRAL_ADMIN', 'CENTRAL_HR', 'DIRECTORATE_HR');
+  const isBranchOnly = !hasRole('CENTRAL_ADMIN', 'CENTRAL_HR') && hasRole('DIRECTORATE_HR');
   const noPunchCount =
     summary?.alerts.no_punch_72h_count ?? summary?.alerts.no_punch_72h?.length ?? 0;
   const noPunchList = summary?.alerts.no_punch_72h ?? [];
@@ -57,7 +58,9 @@ export function DashboardPage() {
       <div className="bg-gradient-to-l from-[#0B2E25] to-[#114235] rounded-2xl p-6 text-white border-2 border-[#BBA168] shadow-md flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
           <span className="inline-block text-xs font-bold text-[#CEB682] mb-1">
-            منصة الإدارة المركزية للموارد البشرية
+            {isBranchOnly
+              ? 'منصة الموارد البشرية — نطاق الفرعية'
+              : 'منصة الإدارة المركزية للموارد البشرية'}
           </span>
           <h2 className="text-xl sm:text-2xl font-bold">
             مرحباً بك، {user?.full_name || user?.phone_number}
@@ -174,10 +177,8 @@ export function DashboardPage() {
             </div>
           </div>
 
-          {/* Central Status Analytics */}
-          {hasRole('CENTRAL_ADMIN', 'CENTRAL_HR') && (
-            <CentralStatusAnalytics summary={summary} />
-          )}
+          {/* Status Analytics (ضمن نطاق الصلاحية تلقائياً من السيرفر) */}
+          {isHrOrAdmin && <CentralStatusAnalytics summary={summary} />}
 
           {/* Alerts and Quick Actions */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -247,7 +248,7 @@ export function DashboardPage() {
                     <span className="font-semibold text-red-900">
                       {summary.alerts.locked_users.length} حساب مقفول مؤقتاً
                     </span>
-                    {hasRole('CENTRAL_ADMIN') && (
+                    {isHrOrAdmin && (
                       <Link
                         to="/admin-security"
                         className="text-red-900 underline font-bold"

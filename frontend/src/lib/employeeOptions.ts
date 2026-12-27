@@ -12,6 +12,7 @@ export const JOB_CATEGORY_OPTIONS = [
   'الفئة الخامسة',
 ] as const;
 
+export const DEFAULT_EMPLOYMENT_STATUS = 'قائم على رأس عمله';
 export const EMPLOYMENT_STATUS_OPTIONS = [
   'قائم على رأس عمله',
   'إنهاء عقد',

@@ -19,6 +19,7 @@ from app.schemas.org import (
     ScopeRead,
 )
 from app.services import org as svc
+from app.services.scope import get_scope
 
 router = APIRouter(tags=["org"])
 
@@ -37,9 +38,14 @@ async def create_unit(
 
 @router.get("/org-units", response_model=list[OrgUnitRead])
 async def list_units(
-    db: AsyncSession = Depends(get_db), _: User = Depends(hr_or_admin)
+    db: AsyncSession = Depends(get_db),
+    actor: User = Depends(hr_or_admin),
 ):
-    rows = await db.scalars(select(OrgUnit).order_by(OrgUnit.level_number, OrgUnit.id))
+    stmt = select(OrgUnit).order_by(OrgUnit.level_number, OrgUnit.id)
+    scope = await get_scope(db, actor)
+    if scope is not None:
+        stmt = stmt.where(scope.org_unit_filter())
+    rows = await db.scalars(stmt)
     return rows.all()
 
 
@@ -67,9 +73,14 @@ async def list_job_titles(
     org_unit_id: int | None = Query(None),
     include_inactive: bool = Query(False),
     db: AsyncSession = Depends(get_db),
-    _: User = Depends(hr_or_admin),
+    actor: User = Depends(hr_or_admin),
 ):
     stmt = select(OrgUnitJobTitle)
+    scope = await get_scope(db, actor)
+    if scope is not None:
+        if not scope.visible_org_unit_ids:
+            return []
+        stmt = stmt.where(OrgUnitJobTitle.org_unit_id.in_(list(scope.visible_org_unit_ids)))
     if org_unit_id is not None:
         stmt = stmt.where(OrgUnitJobTitle.org_unit_id == org_unit_id)
     if not include_inactive:

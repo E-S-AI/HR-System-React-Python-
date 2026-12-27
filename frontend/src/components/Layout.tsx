@@ -23,6 +23,7 @@ import { MinistryFooter, MinistryWatermark } from './MinistryFooter';
 interface NavItem {
   to: string;
   label: string;
+  branchLabel?: string;
   icon: typeof LayoutDashboard;
   roles: string[];
 }
@@ -33,6 +34,7 @@ const NAV_ITEMS: NavItem[] = [
   {
     to: '/',
     label: 'لوحة القيادة المركزية',
+    branchLabel: 'لوحة قيادة الفرعية',
     icon: LayoutDashboard,
     roles: HR_ROLES,
   },
@@ -57,6 +59,7 @@ const NAV_ITEMS: NavItem[] = [
   {
     to: '/leaves',
     label: 'الإجازات والأرصدة والنماذج',
+    branchLabel: 'الإجازات والأرصدة',
     icon: CalendarCheck2,
     roles: [...HR_ROLES, 'EMPLOYEE'],
   },
@@ -75,8 +78,9 @@ const NAV_ITEMS: NavItem[] = [
   {
     to: '/admin-security',
     label: 'المستخدمون وسجل التدقيق',
+    branchLabel: 'إدارة حسابات الموظفين',
     icon: ShieldCheck,
-    roles: ['CENTRAL_ADMIN'],
+    roles: HR_ROLES,
   },
 ];
 
@@ -88,6 +92,7 @@ export function Layout() {
 
   const visibleNavItems = NAV_ITEMS.filter((item) => hasRole(...item.roles));
   const primaryRole = user?.roles?.[0] || 'EMPLOYEE';
+  const isBranchOnly = !hasRole('CENTRAL_ADMIN', 'CENTRAL_HR') && hasRole('DIRECTORATE_HR');
 
   const handleLogout = () => {
     const isStaff = hasRole(...HR_ROLES);
@@ -126,7 +131,7 @@ export function Layout() {
             </button>
           </div>
           <p className="text-[11px] text-[#CEB682] font-bold text-center">
-            نظام الموارد البشرية المركزي
+            {isBranchOnly ? 'نظام الموارد البشرية — بوابة الفرعية' : 'نظام الموارد البشرية المركزي'}
           </p>
         </div>
 
@@ -150,7 +155,7 @@ export function Layout() {
               >
                 <div className="flex items-center gap-3">
                   <Icon className="w-4 h-4 shrink-0" />
-                  <span>{item.label}</span>
+                  <span>{isBranchOnly && item.branchLabel ? item.branchLabel : item.label}</span>
                 </div>
                 <ChevronLeft className="w-3.5 h-3.5 opacity-60" />
               </NavLink>

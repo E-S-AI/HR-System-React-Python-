@@ -131,7 +131,12 @@ async def me(
             job_title_name = emp.job_title_name or emp.central_agency_job_title
             work_start_date = emp.work_start_date or emp.ministry_start_date or emp.state_start_date
             governorate_code = emp.governorate_code
+    if governorate_code is None:
+        from app.services.scope import get_scope
 
+        scope = await get_scope(db, user)
+        if scope is not None and scope.governorates:
+            governorate_code = ", ".join(sorted(scope.governorates))
     return MeResponse(
         id=user.id,
         phone_number=user.phone_number,

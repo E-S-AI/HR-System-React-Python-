@@ -24,6 +24,9 @@ export function LeavesPage() {
 
   const isEmployee = user?.employee_id !== null && user?.employee_id !== undefined;
   const isHR = hasRole('CENTRAL_ADMIN', 'CENTRAL_HR', 'DIRECTORATE_HR');
+  const isCentral = hasRole('CENTRAL_ADMIN', 'CENTRAL_HR');
+  // النماذج الورقية تظهر للإدارة المركزية وللموظف العادي فقط (مخفية عن HR الفرعيات)
+  const canSeeForms = isCentral || !isHR;
 
   // Default tab: if employee → myLeaves; if HR → hrRequests
   const [activeTab, setActiveTab] = useState<TabKey>(
@@ -34,7 +37,7 @@ export function LeavesPage() {
     { key: 'myLeaves', label: 'إجازاتي وأرصدتي', visible: isEmployee },
     { key: 'hrRequests', label: 'طلبات الموظفين', visible: isHR },
     { key: 'balances', label: 'الأرصدة والحركات', visible: isHR },
-    { key: 'forms', label: 'النماذج الورقية', visible: true },
+    { key: 'forms', label: 'النماذج الورقية', visible: canSeeForms },
   ];
 
   const visibleTabs = tabs.filter((t) => t.visible);
@@ -44,7 +47,7 @@ export function LeavesPage() {
       <div className="flex items-center gap-3 border-b-2 border-[#BBA168] pb-3">
         <Calendar className="w-7 h-7 text-[#9E824C]" />
         <h1 className="text-2xl font-extrabold text-[#0B2E25]">
-          الإجازات والأرصدة والنماذج الورقية
+          {canSeeForms ? 'الإجازات والأرصدة والنماذج الورقية' : 'الإجازات والأرصدة'}
         </h1>
       </div>
 
@@ -145,7 +148,7 @@ export function LeavesPage() {
         )}
         {activeTab === 'hrRequests' && isHR && <HrRequestsTab />}
         {activeTab === 'balances' && isHR && <BalancesTab />}
-        {activeTab === 'forms' && <LeaveFormsTab />}
+        {activeTab === 'forms' && canSeeForms && <LeaveFormsTab />}
       </div>
     </div>
   );

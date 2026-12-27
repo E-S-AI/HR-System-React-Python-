@@ -3,7 +3,12 @@ import re
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.core.text import clean_text, normalize_gender, to_ascii_digits
+from app.core.text import (
+    clean_text,
+    normalize_employment_status,
+    normalize_gender,
+    to_ascii_digits,
+)
 from app.services.excel_utils import to_national_id, to_phone
 
 EMPLOYMENT_TYPES = ("مثبت", "متعاقد")
@@ -114,6 +119,8 @@ class EmployeeInput(EmployeeShape):
             if normalized is None:
                 raise ValueError("الجنس يجب أن يكون ذكر أو أنثى")
             self.gender = normalized
+        if self.employment_status is not None:
+            self.employment_status = normalize_employment_status(self.employment_status)
         for name, limit in MAX_LEN.items():
             v = getattr(self, name, None)
             if isinstance(v, str) and len(v) > limit:
@@ -208,6 +215,18 @@ class EmployeePatch(EmployeeInput):
 class CategoryAssign(BaseModel):
     category_code: str
 
+class CodeRegenerate(BaseModel):
+    governorate_code: str = Field(min_length=2, max_length=10)
+    appointment_category_code: str = Field(min_length=1, max_length=10)
+    reason: str = Field(min_length=3, max_length=255)
+
+    @field_validator("*", mode="before")
+    @classmethod
+    def _clean(cls, v):
+        return clean_text(v) if isinstance(v, str) else v
+
+
+
 
 # ------------------------------------------------------------------ القراءة
 class EmployeeRead(BaseModel):
@@ -215,26 +234,31 @@ class EmployeeRead(BaseModel):
 
     id: int
     global_serial_number: int
-    formatted_serial: str
-    employee_code: str | None
-    governorate_code: str
-    org_unit_id: int | None
-    appointment_category_code: str | None
-    biometric_code: str | None
+    formatted_serial: str | None = None
+    employee_code: str | None = None
+    governorate_code: str | None = None
+    org_unit_id: int | None = None
+    appointment_category_code: str | None = None
+    biometric_code: str | None = None
     is_biometric_exempt: bool = False
     biometric_exempt_reason: str | None = None
-    first_name: str
-    father_name: str | None
-    last_name: str
-    full_name_spaced: str
-    national_id: str | None
-    phone_number: str
-    job_title_name: str | None
-    permanent_or_contract: str
-    employment_status: str | None
-    state_start_date: date
-    termination_date: date | None
-    created_at: datetime
+    first_name: str = ""
+    father_name: str | None = None
+    last_name: str = ""
+    full_name_spaced: str = ""
+    national_id: str | None = None
+    phone_number: str | None = None
+    job_title_name: str | None = None
+    permanent_or_contract: str | None = None
+    employment_status: str | None = None
+    state_start_date: date | None = None
+    termination_date: date | None = None
+    created_at: datetime | None = None
+
+    @field_validator("is_biometric_exempt", mode="before")
+    @classmethod
+    def _none_bool_to_false(cls, v):
+        return False if v is None else v
 
 
 class QualificationRead(BaseModel):
@@ -364,3 +388,10 @@ class ChangeLogRead(BaseModel):
     change_reason: str | None
     changed_by_user_id: int
     changed_at: datetime
+
+class CodeRegenerateResult(BaseModel):
+    employee: EmployeeDetail
+    old_employee_code: str | None
+    new_employee_code: str
+    old_serial: str
+    new_serial: str

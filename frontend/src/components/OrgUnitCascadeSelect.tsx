@@ -8,13 +8,13 @@ interface OrgUnitCascadeSelectProps {
   disabled?: boolean;
 }
 
-const LEVEL_LABELS = [
-  'المستوى التنظيمي الأول',
-  'المستوى التنظيمي الثاني',
-  'المستوى التنظيمي الثالث',
-  'المستوى التنظيمي الرابع',
-  'المستوى التنظيمي الخامس',
-] as const;
+const LEVEL_LABELS: Record<number, string> = {
+  1: 'المستوى التنظيمي الأول',
+  2: 'المستوى التنظيمي الثاني',
+  3: 'المستوى التنظيمي الثالث',
+  4: 'المستوى التنظيمي الرابع',
+  5: 'المستوى التنظيمي الخامس',
+};
 
 export function OrgUnitCascadeSelect({
   orgUnits,
@@ -29,7 +29,7 @@ export function OrgUnitCascadeSelect({
     return map;
   }, [orgUnits]);
 
-  // تتبع المسار من الوحدة المختارة صعوداً حتى المستوى الأول (مع حماية ضد أي دورة)
+  // تتبع المسار من الوحدة المختارة صعوداً حتى أعلى جذر متاح ضمن النطاق
   const selectedPath = useMemo<Array<number | null>>(() => {
     const empty: Array<number | null> = [null, null, null, null, null];
     const parsedId = Number(value);
@@ -58,43 +58,53 @@ export function OrgUnitCascadeSelect({
     [selectedPath]
   );
 
-  // تجهيز خيارات كل مستوى بناءً على الأب المختار في المستوى السابق
+  // الجذور هي أي وحدة ليس لها أب داخل القائمة المتاحة (يعمل للمركزية من م1 وللفرعية من م2)
   const levelOptions = useMemo<OrgUnit[][]>(() => {
-    const getChildren = (parentId: number | null) =>
+    const roots = orgUnits.filter(
+      (u) =>
+        (u.parent_id === null || !unitMap.has(u.parent_id)) &&
+        (u.is_active || selectedSet.has(u.id))
+    );
+
+    const getChildren = (parentId: number) =>
       orgUnits.filter(
-        (u) =>
-          (parentId === null ? u.parent_id === null : u.parent_id === parentId) &&
-          (u.is_active || selectedSet.has(u.id))
+        (u) => u.parent_id === parentId && (u.is_active || selectedSet.has(u.id))
       );
 
-    const lvl1 = getChildren(null);
+    const lvl1 = roots;
     const lvl2 = selectedPath[0] !== null ? getChildren(selectedPath[0]) : [];
     const lvl3 = selectedPath[1] !== null ? getChildren(selectedPath[1]) : [];
     const lvl4 = selectedPath[2] !== null ? getChildren(selectedPath[2]) : [];
     const lvl5 = selectedPath[3] !== null ? getChildren(selectedPath[3]) : [];
 
     return [lvl1, lvl2, lvl3, lvl4, lvl5];
-  }, [orgUnits, selectedPath, selectedSet]);
+  }, [orgUnits, unitMap, selectedPath, selectedSet]);
 
-  // إظهار المستوى الخامس تلقائياً إذا كانت هناك وحدات في المستوى 5 تحت الاختيار أو في الهيكل
-  const showLevel5 = useMemo(
-    () =>
-      selectedPath[4] !== null ||
-      levelOptions[4].length > 0 ||
-      orgUnits.some((u) => u.level_number >= 5),
-    [selectedPath, levelOptions, orgUnits]
+  // رقم المستوى الفعلي للجذور (1 للمركزية، 2 للمديرية الفرعية)
+  const baseLevel = useMemo(() => {
+    const roots = levelOptions[0];
+    if (roots.length === 0) return 1;
+    return Math.min(...roots.map((u) => u.level_number || 1));
+  }, [levelOptions]);
+
+  const maxDepth = useMemo(() => {
+    const maxLvl = orgUnits.reduce((m, u) => Math.max(m, u.level_number || 1), baseLevel);
+    return Math.min(5, Math.max(4, maxLvl - baseLevel + 1));
+  }, [orgUnits, baseLevel]);
+
+  const visibleLevels = useMemo(
+    () => Array.from({ length: maxDepth }, (_, i) => i),
+    [maxDepth]
   );
 
-  const visibleLevels = showLevel5 ? [0, 1, 2, 3, 4] : [0, 1, 2, 3];
+  const labelForIdx = (idx: number) =>
+    LEVEL_LABELS[baseLevel + idx] || `المستوى ${baseLevel + idx}`;
 
   const handleLevelChange = (levelIdx: number, rawVal: string) => {
     if (rawVal) {
-      // اختيار وحدة في هذا المستوى يصبح هو org_unit_id الجديد (وتُصفّر المستويات الأدنى تلقائياً)
       onChange(rawVal);
       return;
     }
-
-    // عند تفريغ مستوى معيّن، نعود تلقائياً للمستوى الأعلى منه مباشرة (أو فارغ إذا كان المستوى الأول)
     const parentId = levelIdx > 0 ? selectedPath[levelIdx - 1] : null;
     onChange(parentId !== null ? String(parentId) : '');
   };
@@ -113,14 +123,14 @@ export function OrgUnitCascadeSelect({
 
         let placeholder = '— غير محدد —';
         if (parentMissing) {
-          placeholder = `— اختر ${LEVEL_LABELS[idx - 1]} أولاً —`;
+          placeholder = `— اختر ${labelForIdx(idx - 1)} أولاً —`;
         } else if (options.length === 0) {
           placeholder = '— لا توجد وحدات فرعية —';
         }
 
         return (
           <div key={idx}>
-            <label className={labelClass}>{LEVEL_LABELS[idx]}</label>
+            <label className={labelClass}>{labelForIdx(idx)}</label>
             <select
               value={currentVal}
               disabled={isDisabled}

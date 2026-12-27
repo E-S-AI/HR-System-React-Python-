@@ -157,9 +157,12 @@ export function OrgUnitsPage() {
       setJobTitles(jtData);
       setExpandedIds((prev) => {
         if (prev.size > 0) return prev;
+        const idSet = new Set(unitsData.map((u) => u.id));
         const initial = new Set<number>();
         for (const u of unitsData) {
-          if (u.level_number <= 1) initial.add(u.id);
+          if (!u.parent_id || !idSet.has(u.parent_id)) {
+            initial.add(u.id);
+          }
         }
         return initial;
       });

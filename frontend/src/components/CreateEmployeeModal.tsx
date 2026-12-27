@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   X,
   UserPlus,
@@ -73,6 +73,13 @@ export function CreateEmployeeModal({
   const [createdResult, setCreatedResult] = useState<EmployeeCreated | null>(null);
   const [copiedPin, setCopiedPin] = useState(false);
 
+  // تحديد المحافظة تلقائياً لحسابات الفرعيات (عند وجود محافظة واحدة فقط ضمن النطاق)
+  useEffect(() => {
+    if (governorates.length === 1 && !governorateCode) {
+      setGovernorateCode(governorates[0].code);
+    }
+  }, [governorates, governorateCode]);
+
   const filteredCategories = useMemo(
     () => categories.filter((c) => c.employment_type === permanentOrContract),
     [categories, permanentOrContract]
@@ -92,7 +99,7 @@ export function CreateEmployeeModal({
   };
 
   const resetForm = () => {
-    setGovernorateCode('');
+    setGovernorateCode(governorates.length === 1 ? governorates[0].code : '');
     setOrgUnitId('');
     setPermanentOrContract('مثبت');
     setCategoryCode('');
@@ -525,7 +532,9 @@ export function CreateEmployeeModal({
                     onChange={(e) => setGovernorateCode(e.target.value)}
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 focus:border-[#0B2E25] text-xs font-semibold bg-white"
                   >
-                    <option value="">اختر المحافظة...</option>
+                    {governorates.length !== 1 && (
+                      <option value="">اختر المحافظة...</option>
+                    )}
                     {governorates.map((g) => (
                       <option key={g.code} value={g.code}>
                         {g.name_ar} ({g.code})

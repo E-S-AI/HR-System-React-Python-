@@ -30,7 +30,7 @@ def _xlsx(data: bytes, filename: str) -> Response:
 async def employees_template(
     format: Literal["xlsx", "csv"] = "xlsx",
     db: AsyncSession = Depends(get_db),
-    _: User = Depends(hr_or_admin),
+    actor: User = Depends(hr_or_admin),
 ):
     if format == "csv":
         return Response(
@@ -38,7 +38,7 @@ async def employees_template(
             media_type="text/csv; charset=utf-8",
             headers={"Content-Disposition": 'attachment; filename="employees_template.csv"'},
         )
-    content = await build_template_with_org(db)
+    content = await build_template_with_org(db, actor=actor)
     return _xlsx(content, "employees_template.xlsx")
 
 

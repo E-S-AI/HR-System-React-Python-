@@ -1,66 +1,73 @@
 """
 Arabic-aware search helpers for SQLAlchemy columns.
-
-norm_sql(col) wraps a text column in Postgres unaccent-equivalent
-transformations so a query like norm_sql(col).ilike('%' + term + '%')
-matches regardless of hamza, alef madda, ya/alef maqsura, ta marbuta,
-or leading/trailing whitespace differences.
-
-For multi-word Arabic name searches every word must appear anywhere in
-the normalised full_name_spaced (AND semantics), which is more precise
-than a single LIKE with spaces that requires exact order.
 """
-from sqlalchemy import func
-from sqlalchemy.ext.asyncio import AsyncSession
+import re
 
-from app.core.text import norm_search
+from sqlalchemy import and_, func, or_
+
+from app.core.text import norm_search, to_ascii_digits
+
+_LIKE_SPECIAL = re.compile(r"([\\_%])")
+
+
+def escape_like(value: str) -> str:
+    return _LIKE_SPECIAL.sub(r"\\\1", value)
 
 
 def norm_sql(column):
     """
-    PostgreSQL expression that mirrors norm_search() done in Python:
-    lower + regexp_replace to strip diacritics + translate for alef/ya/ta-marbuta.
-
-    Requires pg_trgm or just uses standard string functions – no extensions needed.
-    We rely on the same substitution table as app.core.text so Python-side
-    norm_search(x) == DB-side norm_sql(col) for the same value.
+    PostgreSQL expression mirroring norm_search() in app.core.text:
+    - strips zero-width/BiDi chars, Arabic diacritics, and tatweel
+    - unifies alef variants -> ا , alef maqsura -> ي , ta marbuta -> ه
+    - converts Arabic-Indic / Persian digits -> 0-9
+    - collapses whitespace
     """
-    # 1. Lower-case
-    col = func.lower(column)
-    # 2. Strip Arabic diacritics (U+064B-U+065F, U+0670) and tatweel (U+0640)
+    col = func.coalesce(column, "")
+    col = func.lower(col)
+    # إزالة التشكيل والتطويل والأحرف الخفية
     col = func.regexp_replace(
         col,
-        r"[ً-ٰٟـ]",
+        r"[\u064B-\u065F\u0670\u0640\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]",
         "",
         "g",
     )
-    # 3. Unify alef variants -> ا , ya -> ي (via translate)
+    # توحيد الهمزات والألف المقصورة والتاء المربوطة (ة -> ه) + الأرقام العربية والفارسية
     col = func.translate(
         col,
-        "أإآٱىة",
-        "ااااية",
+        "أإآٱىة٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹",
+        "اااايه01234567890123456789",
     )
-    # 4. Collapse multiple spaces
+    # استبدال الرموز غير الحرفية بمسافة وتوحيد المسافات
     col = func.regexp_replace(col, r"\s+", " ", "g")
-    return col
+    return func.trim(col)
+
+
+def compact_sql(column):
+    """نفس التطبيع العربي مع إزالة كل المسافات لمعالجة الأسماء المركبة (عبدالله / عبد الله)."""
+    return func.replace(norm_sql(column), " ", "")
 
 
 def name_search_conditions(search: str, column):
     """
-    Returns a list of SQLAlchemy conditions (AND between words) for
-    multi-word Arabic name search.  Each word must appear in the
-    normalised column.
-
-    Example: "محمد علي" produces:
-        norm_sql(col) LIKE '%محمد%' AND norm_sql(col) LIKE '%علي%'
+    إرجاع شروط البحث بالاسم العربي (AND بين الكلمات)، مع دعم البحث بالاسم المركب بدون مسافات.
     """
-    words = norm_search(search).split()
+    clean = to_ascii_digits(search or "")
+    normed_query = norm_search(clean)
+    words = normed_query.split()
     if not words:
         return []
-    normed = norm_sql(column)
-    conds = []
-    for w in words:
-        # escape SQL LIKE metacharacters in the word
-        w_esc = w.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        conds.append(normed.ilike(f"%{w_esc}%", escape="\\"))
-    return conds
+
+    normed_col = norm_sql(column)
+    word_conds = [
+        normed_col.ilike(f"%{escape_like(w)}%", escape="\\")
+        for w in words
+    ]
+
+    compact_query = "".join(words)
+    if len(compact_query) >= 2:
+        compact_cond = compact_sql(column).ilike(
+            f"%{escape_like(compact_query)}%", escape="\\"
+        )
+        return [or_(and_(*word_conds), compact_cond)]
+
+    return word_conds

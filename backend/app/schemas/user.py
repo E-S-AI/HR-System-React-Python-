@@ -38,6 +38,8 @@ class UserRead(BaseModel):
     id: int
     phone_number: str
     employee_id: int | None
+    employee_name: str | None = None
+    employee_code: str | None = None
     is_active: bool
     locked_until: datetime | None
     last_login_at: datetime | None

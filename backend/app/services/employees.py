@@ -1,7 +1,7 @@
 from datetime import date
 
 from fastapi import HTTPException
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -22,6 +22,7 @@ from app.schemas.employee import (
     EmployeePatch,
     QualificationRead,
     TrainingRead,
+    CodeRegenerate,
 )
 from app.schemas.exports import EmployeeExportFilters
 from app.schemas.user import UserCreate
@@ -29,6 +30,7 @@ from app.services.employee_export import build_conditions
 from app.services.leave_balances import grant_year, recalc_balances_from_year, visible_employee
 from app.services.scope import get_scope
 from app.services.users import create_employee_account
+from app.services.audit import log_audit
 
 UNIQUE_MESSAGES = {
     "national_id": "الرقم الوطني مسجل مسبقاً لموظف آخر",
@@ -159,7 +161,10 @@ async def create_employee(
     db: AsyncSession, data: EmployeeCreate, actor: User
 ) -> tuple[Employee, dict]:
     scope = await get_scope(db, actor)
-    if scope is not None and not scope.allows(data.governorate_code, data.org_unit_id):
+    if scope is not None and (
+    not scope.allows(data.governorate_code, data.org_unit_id)
+    or not scope.allows_org_unit(data.org_unit_id)
+    ):
         raise _bad(403, "هذه المحافظة أو الوحدة خارج نطاق صلاحيتك")
 
     governorate = await db.scalar(
@@ -344,7 +349,10 @@ async def patch_employee(
         and await db.get(OrgUnit, new_val("org_unit_id")) is None
     ):
         raise _bad(422, "الوحدة التنظيمية غير موجودة")
-    if scope is not None and not scope.allows(new_val("governorate_code"), new_val("org_unit_id")):
+    if scope is not None and (
+    not scope.allows(new_val("governorate_code"), new_val("org_unit_id"))
+    or not scope.allows_org_unit(new_val("org_unit_id"))
+    ):
         raise _bad(403, "التعديل ينقل الموظف إلى خارج نطاق صلاحيتك")
 
     new_cat, new_type = new_val("appointment_category_code"), new_val("permanent_or_contract")
@@ -458,3 +466,130 @@ async def assign_category(
     await db.commit()
     await db.refresh(employee)
     return employee
+
+# ------------------------------------------------------------------ إلغاء وإعادة توليد الكود وفق التسلسل (المركزية فقط)
+async def regenerate_employee_code(
+    db: AsyncSession,
+    actor: User,
+    employee_id: int,
+    data: CodeRegenerate,
+    ip_address: str | None = None,
+) -> tuple[Employee, str | None, str]:
+    """
+    يلغي الكود القديم ويولّد رقماً تسلسلياً وكوداً جديداً من employee_global_serial_seq
+    مع إمكانية تصحيح المحافظة وفئة التعيين، ويوثّق العملية في سجل التغييرات والتدقيق الأمني.
+    """
+    # قفل التسلسل لمنع التصادم مع عمليات الاستيراد المتزامنة
+    await db.execute(text("SELECT pg_advisory_xact_lock(7429103)"))
+
+    emp = await db.scalar(
+        select(Employee).where(Employee.id == employee_id).with_for_update()
+    )
+    if emp is None:
+        raise _bad(404, "الموظف غير موجود")
+
+    governorate = await db.scalar(
+        select(Governorate).where(Governorate.governorate_code == data.governorate_code)
+    )
+    if governorate is None:
+        raise _bad(422, "رمز المحافظة غير موجود")
+
+    category = await db.scalar(
+        select(AppointmentCategory).where(
+            AppointmentCategory.category_code == data.appointment_category_code
+        )
+    )
+    if category is None:
+        raise _bad(422, "رمز فئة التعيين غير موجود")
+
+    # ضمان أن التسلسل يسبق أعلى رقم تسلسلي موجود فعلياً في الجدول
+    max_serial = (
+        await db.scalar(select(func.coalesce(func.max(Employee.global_serial_number), 0)))
+    ) or 0
+    seq_row = (
+        await db.execute(
+            text("SELECT last_value, is_called FROM employee_global_serial_seq")
+        )
+    ).one()
+    current_seq = seq_row[0] if seq_row[1] else 0
+    if max_serial > current_seq:
+        await db.execute(
+            text("SELECT setval('employee_global_serial_seq', :val, true)"),
+            {"val": max_serial},
+        )
+
+    new_serial = await db.scalar(text("SELECT nextval('employee_global_serial_seq')"))
+    new_formatted = f"{new_serial:04d}"
+    new_code = f"{governorate.governorate_code}-{category.category_code}-{new_formatted}"
+
+    old_code = emp.employee_code
+    old_serial = emp.formatted_serial
+    old_gov = emp.governorate_code
+    old_cat = emp.appointment_category_code
+    old_type = emp.permanent_or_contract
+
+    emp.global_serial_number = new_serial
+    emp.formatted_serial = new_formatted
+    emp.governorate_code = governorate.governorate_code
+    emp.appointment_category_code = category.category_code
+    emp.permanent_or_contract = category.employment_type
+    emp.employee_code = new_code
+    emp.updated_by_hr_id = actor.id
+
+    reason_text = f"إلغاء الكود القديم وإعادة التوليد وفق التسلسل: {data.reason}"
+    change_pairs = [
+        ("employee_code", old_code, new_code),
+        ("formatted_serial", old_serial, new_formatted),
+    ]
+    if old_gov != emp.governorate_code:
+        change_pairs.append(("governorate_code", old_gov, emp.governorate_code))
+    if old_cat != emp.appointment_category_code:
+        change_pairs.append(("appointment_category_code", old_cat, emp.appointment_category_code))
+    if old_type != emp.permanent_or_contract:
+        change_pairs.append(("permanent_or_contract", old_type, emp.permanent_or_contract))
+
+    for field_name, old_v, new_v in change_pairs:
+        db.add(
+            EmployeeChangeLog(
+                employee_id=emp.id,
+                changed_by_user_id=actor.id,
+                field_name=field_name,
+                old_value=_s(old_v),
+                new_value=_s(new_v),
+                change_reason=reason_text,
+            )
+        )
+
+    log_audit(
+        db,
+        user_id=actor.id,
+        action_type="EMPLOYEE_CODE_REGENERATE",
+        target_table="employees",
+        target_record_id=emp.id,
+        org_unit_id=emp.org_unit_id,
+        old_data={
+            "employee_code": old_code,
+            "formatted_serial": old_serial,
+            "governorate_code": old_gov,
+            "appointment_category_code": old_cat,
+            "permanent_or_contract": old_type,
+        },
+        new_data={
+            "employee_code": new_code,
+            "formatted_serial": new_formatted,
+            "governorate_code": emp.governorate_code,
+            "appointment_category_code": emp.appointment_category_code,
+            "permanent_or_contract": emp.permanent_or_contract,
+            "reason": data.reason,
+        },
+        ip_address=ip_address,
+    )
+
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise _unique_error(exc)
+
+    await db.refresh(emp)
+    return emp, old_code, old_serial

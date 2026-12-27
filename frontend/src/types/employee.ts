@@ -196,3 +196,17 @@ export interface EmployeeListParams {
   has_account?: boolean;
   sort_by?: 'id' | 'name';
 }
+
+export interface CodeRegeneratePayload {
+  governorate_code: string;
+  appointment_category_code: string;
+  reason: string;
+}
+
+export interface CodeRegenerateResult {
+  employee: EmployeeDetail;
+  old_employee_code: string | null;
+  new_employee_code: string;
+  old_serial: string;
+  new_serial: string;
+}

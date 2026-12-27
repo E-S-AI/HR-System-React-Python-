@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import require_roles
@@ -8,6 +8,8 @@ from app.schemas.employee import (
     AccountResult,
     CategoryAssign,
     ChangeLogRead,
+    CodeRegenerate,
+    CodeRegenerateResult,
     EmployeeCreate,
     EmployeeCreated,
     EmployeeDetail,
@@ -21,6 +23,7 @@ from app.services import employees as svc
 router = APIRouter(prefix="/employees", tags=["employees"])
 
 hr_or_admin = require_roles("CENTRAL_ADMIN", "CENTRAL_HR", "DIRECTORATE_HR")
+central_only = require_roles("CENTRAL_ADMIN", "CENTRAL_HR")
 
 
 @router.post("", response_model=EmployeeCreated, status_code=201)
@@ -112,3 +115,24 @@ async def set_appointment_category(
 ):
     emp = await svc.assign_category(db, actor, employee_id, data.category_code)
     return await svc.build_detail(db, emp)
+
+
+@router.post("/{employee_id}/regenerate-code", response_model=CodeRegenerateResult)
+async def regenerate_code(
+    employee_id: int,
+    data: CodeRegenerate,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    actor: User = Depends(central_only),
+):
+    ip = request.client.host if request.client else None
+    emp, old_code, old_serial = await svc.regenerate_employee_code(
+        db, actor, employee_id, data, ip_address=ip
+    )
+    return CodeRegenerateResult(
+        employee=await svc.build_detail(db, emp),
+        old_employee_code=old_code,
+        new_employee_code=emp.employee_code or "",
+        old_serial=old_serial,
+        new_serial=emp.formatted_serial,
+    )
