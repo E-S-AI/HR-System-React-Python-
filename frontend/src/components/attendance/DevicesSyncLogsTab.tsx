@@ -5,6 +5,7 @@ import {
   Monitor,
   Pencil,
   Plus,
+  RefreshCw,
   ScrollText,
   Trash2,
   X,
@@ -15,11 +16,13 @@ import {
   deleteDevice,
   fetchDevices,
   fetchSyncLogs,
+  syncPlatformAttendance,
   updateDevice,
 } from '../../services/attendance';
 import type {
   AttendanceSyncLogRead,
   BiometricDeviceRead,
+  PlatformSyncResult,
 } from '../../types/attendance';
 import { useAuth } from '../../context/AuthContext';
 import { useLabels } from '../../context/LabelsContext';
@@ -46,6 +49,15 @@ export function DevicesSyncLogsTab() {
   const [saving, setSaving] = useState(false);
   const [deletingId, setDeletingId] = useState<number | null>(null);
 
+  // Platform API Sync state
+  const [syncDateFrom, setSyncDateFrom] = useState('');
+  const [syncDateTo, setSyncDateTo] = useState('');
+  const [syncDeviceId, setSyncDeviceId] = useState('');
+  const [syncDeptId, setSyncDeptId] = useState('');
+  const [syncDirectOnly, setSyncDirectOnly] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [syncResult, setSyncResult] = useState<PlatformSyncResult | null>(null);
+
   const load = useCallback(async () => {
     setErrorMsg(null);
     try {
@@ -66,6 +78,36 @@ export function DevicesSyncLogsTab() {
   useEffect(() => {
     load();
   }, [load]);
+
+  const handlePlatformSync = async () => {
+    if (syncDateFrom && syncDateTo && syncDateFrom > syncDateTo) {
+      setErrorMsg('تاريخ البداية يجب أن يسبق أو يساوي تاريخ النهاية.');
+      return;
+    }
+    setSyncing(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setSyncResult(null);
+    try {
+      const deptNum = syncDeptId.trim() ? Number(syncDeptId.trim()) : undefined;
+      const result = await syncPlatformAttendance({
+        date_from: syncDateFrom || undefined,
+        date_to: syncDateTo || undefined,
+        device_id: syncDeviceId ? Number(syncDeviceId) : undefined,
+        department_id: deptNum && !Number.isNaN(deptNum) ? deptNum : undefined,
+        direct_only: deptNum ? syncDirectOnly : false,
+      });
+      setSyncResult(result);
+      setSuccessMsg(
+        `تمت المزامنة بنجاح للفترة (${result.date_from} إلى ${result.date_to}).`
+      );
+      await load();
+    } catch (err) {
+      setErrorMsg(extractErrorMessage(err).summary);
+    } finally {
+      setSyncing(false);
+    }
+  };
 
   const openCreate = () => {
     setForm({ id: null, device_name: '', platform_url: '', is_active: true });
@@ -141,6 +183,147 @@ export function DevicesSyncLogsTab() {
         <div className="p-3 rounded-xl bg-green-50 border-2 border-green-300 text-green-900 text-xs flex items-start gap-2">
           <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
           <span>{successMsg}</span>
+        </div>
+      )}
+
+      {/* ===== Platform API Direct Sync ===== */}
+      {canManage && (
+        <div className="bg-white border-2 border-[#BBA168]/40 rounded-2xl p-5 space-y-4 shadow-sm">
+          <div className="flex items-center justify-between flex-wrap gap-3">
+            <div className="flex items-center gap-2">
+              <RefreshCw className="w-5 h-5 text-[#9E824C]" />
+              <div>
+                <h3 className="text-sm font-extrabold text-[#0B2E25]">
+                  مزامنة مباشرة من منصة البصامة (API)
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  اترك التواريخ فارغة لسحب آخر يومين تلقائياً، أو حدد فترة ومعرف وحدة لفصل الإدارة المركزية/المديرية.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={syncing}
+              onClick={handlePlatformSync}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0B2E25] hover:bg-[#114235] text-[#CEB682] border border-[#BBA168] text-xs font-bold disabled:opacity-50"
+            >
+              <RefreshCw className={`w-4 h-4 ${syncing ? 'animate-spin' : ''}`} />
+              <span>{syncing ? 'جاري المزامنة...' : 'مزامنة الآن'}</span>
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+            <div>
+              <label className="block text-[11px] font-bold mb-1 text-[#0B2E25]">
+                من تاريخ
+              </label>
+              <input
+                type="date"
+                value={syncDateFrom}
+                onChange={(e) => setSyncDateFrom(e.target.value)}
+                className="w-full px-3 py-2 border-2 border-[#BBA168]/40 rounded-xl text-xs bg-white focus:border-[#9E824C] focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold mb-1 text-[#0B2E25]">
+                إلى تاريخ
+              </label>
+              <input
+                type="date"
+                value={syncDateTo}
+                onChange={(e) => setSyncDateTo(e.target.value)}
+                className="w-full px-3 py-2 border-2 border-[#BBA168]/40 rounded-xl text-xs bg-white focus:border-[#9E824C] focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold mb-1 text-[#0B2E25]">
+                ربط بجهاز (اختياري)
+              </label>
+              <select
+                value={syncDeviceId}
+                onChange={(e) => setSyncDeviceId(e.target.value)}
+                className="w-full px-3 py-2 border-2 border-[#BBA168]/40 rounded-xl text-xs bg-white focus:border-[#9E824C] focus:outline-none"
+              >
+                <option value="">بدون تحديد جهاز</option>
+                {devices.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.device_name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold mb-1 text-[#0B2E25]">
+                معرف الوحدة بالبصامة (اختياري)
+              </label>
+              <input
+                type="number"
+                min={1}
+                placeholder="department_id"
+                value={syncDeptId}
+                onChange={(e) => {
+                  setSyncDeptId(e.target.value);
+                  if (!e.target.value.trim()) setSyncDirectOnly(false);
+                }}
+                className="w-full px-3 py-2 border-2 border-[#BBA168]/40 rounded-xl text-xs bg-white focus:border-[#9E824C] focus:outline-none"
+              />
+            </div>
+
+            <div className="flex items-end pb-2">
+              <label
+                className={`flex items-center gap-2 text-xs font-bold ${
+                  syncDeptId.trim() ? 'text-[#0B2E25]' : 'text-slate-400'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  disabled={!syncDeptId.trim()}
+                  checked={syncDirectOnly}
+                  onChange={(e) => setSyncDirectOnly(e.target.checked)}
+                  className="w-4 h-4 accent-[#0B2E25]"
+                />
+                <span>موظفو الوحدة فقط (direct_only)</span>
+              </label>
+            </div>
+          </div>
+
+          {syncResult && (
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-2 border-t border-[#BBA168]/30 text-center text-xs">
+              <div className="bg-[#FAF7F0] rounded-xl p-2.5 border border-[#BBA168]/30">
+                <div className="text-[10px] text-slate-500">المستلم</div>
+                <div className="font-extrabold text-[#0B2E25] text-sm">
+                  {syncResult.records_fetched}
+                </div>
+              </div>
+              <div className="bg-green-50 rounded-xl p-2.5 border border-green-200">
+                <div className="text-[10px] text-green-700">مُدرج جديد</div>
+                <div className="font-extrabold text-green-800 text-sm">
+                  {syncResult.records_inserted}
+                </div>
+              </div>
+              <div className="bg-amber-50 rounded-xl p-2.5 border border-amber-200">
+                <div className="text-[10px] text-amber-700">محدّث / مكرر</div>
+                <div className="font-extrabold text-amber-800 text-sm">
+                  {syncResult.records_updated}
+                </div>
+              </div>
+              <div className="bg-slate-50 rounded-xl p-2.5 border border-slate-200">
+                <div className="text-[10px] text-slate-600">مستبعد (غير نشط)</div>
+                <div className="font-extrabold text-slate-800 text-sm">
+                  {syncResult.records_skipped_inactive}
+                </div>
+              </div>
+              <div className="bg-red-50 rounded-xl p-2.5 border border-red-200">
+                <div className="text-[10px] text-red-700">غير مرتبط</div>
+                <div className="font-extrabold text-red-800 text-sm">
+                  {syncResult.unmapped_users_count}
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

@@ -18,6 +18,9 @@ export interface StaffCreate {
   password: string;
   role_code: 'CENTRAL_ADMIN' | 'CENTRAL_HR' | 'DIRECTORATE_HR';
   employee_id?: number | null;
+  org_unit_id?: number | null;
+  governorate_code?: string | null;
+  include_sub_units?: boolean;
 }
 
 export interface PasswordReset {

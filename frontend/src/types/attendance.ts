@@ -125,3 +125,22 @@ export interface NoPunch72hAlertItem {
   last_punch_at: string | null;
   hours_since_last_punch: number | null;
 }
+
+export interface PlatformSyncParams {
+  date_from?: string;
+  date_to?: string;
+  department_id?: number;
+  direct_only?: boolean;
+  device_id?: number;
+}
+
+export interface PlatformSyncResult {
+  sync_log_id: number;
+  date_from: string;
+  date_to: string;
+  records_fetched: number;
+  records_inserted: number;
+  records_updated: number;
+  records_skipped_inactive: number;
+  unmapped_users_count: number;
+}

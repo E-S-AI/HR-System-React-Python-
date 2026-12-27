@@ -5,6 +5,7 @@ export interface LoginRequest {
   password: string;
   pin?: string | null;
   otp?: string | null;
+  portal?: 'employee' | 'staff';
 }
 
 export interface TokenResponse {
@@ -33,6 +34,9 @@ export interface UserMe {
   twofa_enabled?: boolean;
   roles: string[];
   scopes?: UserScopeRead[];
+  org_level_3?: string | null;
+  job_title_name?: string | null;
+  work_start_date?: string | null;
 }
 
 export interface TwoFASetupResponse {

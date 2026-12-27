@@ -15,6 +15,7 @@ import {
 import { api, extractErrorMessage } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import type { DashboardSummary } from '../types/dashboard';
+import { CentralStatusAnalytics } from '../components/dashboard/CentralStatusAnalytics';
 
 export function DashboardPage() {
   const { user, hasRole } = useAuth();
@@ -172,6 +173,11 @@ export function DashboardPage() {
               </p>
             </div>
           </div>
+
+          {/* Central Status Analytics */}
+          {hasRole('CENTRAL_ADMIN', 'CENTRAL_HR') && (
+            <CentralStatusAnalytics summary={summary} />
+          )}
 
           {/* Alerts and Quick Actions */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

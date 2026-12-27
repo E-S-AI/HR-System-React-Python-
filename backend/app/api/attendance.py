@@ -1,6 +1,7 @@
 import tempfile
 from datetime import date
 from pathlib import Path
+from app.services.attendance_sync import sync_from_platform_api
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import Response
@@ -269,3 +270,23 @@ async def no_punch_72h_alert(
     _: User = Depends(hr_or_admin),
 ):
     return await svc.no_punch_72h(db, governorate_code, org_unit_id)
+
+
+@router.post("/sync")
+async def sync_platform_attendance(
+    date_from: date | None = Query(default=None),
+    date_to: date | None = Query(default=None),
+    department_id: int | None = Query(default=None),
+    direct_only: bool = Query(default=False),
+    device_id: int | None = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+    _: User = Depends(admin_only),
+):
+    return await sync_from_platform_api(
+        db,
+        date_from=date_from,
+        date_to=date_to,
+        department_id=department_id,
+        direct_only=direct_only,
+        device_id=device_id,
+    )

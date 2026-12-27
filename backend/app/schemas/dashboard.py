@@ -94,6 +94,55 @@ class RecentImportBrief(BaseModel):
     valid_new_rows: int
     error_rows: int
     created_at: datetime
+class GovernorateStatusRow(BaseModel):
+    governorate_code: str
+    governorate_name_ar: str
+    total: int
+    active: int
+    terminated: int
+    permanent: int
+    contract: int
+    status_counts: dict[str, int] = {}
+
+
+class StatusChangeEventItem(BaseModel):
+    log_id: int
+    changed_at: datetime
+    employee_id: int
+    employee_name: str
+    employee_code: str | None
+    governorate_code: str
+    governorate_name_ar: str
+    org_unit_name_ar: str | None
+    field_name: str
+    field_label_ar: str
+    old_value: str | None
+    new_value: str | None
+    change_reason: str | None
+    changed_by_phone: str | None
+
+
+class GovernorateTrackingRow(BaseModel):
+    governorate_code: str
+    governorate_name_ar: str
+    total_changes: int
+    status_changes: int
+    contract_changes: int
+    terminations: int
+    new_hires: int
+    transfers: int
+
+
+class StatusTrackingSummary(BaseModel):
+    date_from: date
+    date_to: date
+    total_changes: int
+    terminations_by_date_count: int
+    by_field: list[DistributionItem]
+    by_new_status: list[DistributionItem]
+    by_new_contract_type: list[DistributionItem]
+    by_governorate: list[GovernorateTrackingRow]
+    events: list[StatusChangeEventItem]
 
 
 class DashboardSummary(BaseModel):
@@ -102,5 +151,8 @@ class DashboardSummary(BaseModel):
     alerts: AlertsCenter
     by_governorate: list[DistributionItem]
     by_category: list[DistributionItem]
+    by_employment_status: list[DistributionItem] = []
+    by_employment_type: list[DistributionItem] = []
+    by_governorate_status: list[GovernorateStatusRow] = []
     recent_pending_leaves: list[PendingLeaveBrief]
     recent_imports: list[RecentImportBrief]

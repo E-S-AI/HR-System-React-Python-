@@ -30,7 +30,18 @@ async def my_balances(
 ):
     if user.employee_id is None:
         raise HTTPException(status_code=404, detail="حسابك غير مرتبط بسجل موظف")
-    return await svc.list_balances(db, user.employee_id, year or date.today().year)
+
+    target_year = year or date.today().year
+    balances = await svc.list_balances(db, user.employee_id, target_year)
+
+    if not balances:
+        try:
+            await svc.grant_year(db, target_year, user.employee_id, user.id)
+            balances = await svc.list_balances(db, user.employee_id, target_year)
+        except Exception:
+            await db.rollback()
+
+    return balances
 
 
 @router.get("", response_model=list[BalanceRead])

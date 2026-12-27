@@ -1,10 +1,10 @@
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, get_enrolling_user
 from app.core.database import get_db
 from app.core.security import create_access_token
-from app.models import User
+from app.models import Employee, User
 from app.schemas.auth import (
     LoginRequest,
     MeResponse,
@@ -15,7 +15,72 @@ from app.schemas.auth import (
 from app.services import twofa
 from app.services.auth import authenticate
 
+try:
+    from app.models import OrgUnit
+except ImportError:
+    OrgUnit = None
+
 router = APIRouter(prefix="/auth", tags=["auth"])
+
+STAFF_ROLES = {"CENTRAL_ADMIN", "CENTRAL_HR", "DIRECTORATE_HR"}
+
+
+def _extract_org_level_3_from_raw(raw: dict | None) -> str | None:
+    if not isinstance(raw, dict):
+        return None
+    preferred_keys = (
+        "level_3",
+        "level3",
+        "org_level_3",
+        "level_3_name",
+        "المستوى التنظيمي الثالث",
+        "المستوى الثالث",
+        "3",
+    )
+    for k in preferred_keys:
+        val = raw.get(k)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    for k, val in raw.items():
+        if ("3" in str(k) or "ثالث" in str(k)) and isinstance(val, str) and val.strip():
+            return val.strip()
+    return None
+
+
+async def _resolve_org_info(
+    db: AsyncSession, emp: Employee
+) -> tuple[str | None, str | None]:
+    """يرجع (اسم الوحدة المباشرة، المستوى التنظيمي الثالث)."""
+    level_3 = _extract_org_level_3_from_raw(emp.org_levels_import_raw)
+    unit_name: str | None = None
+
+    if emp.org_unit_id and OrgUnit is not None:
+        chain = []
+        curr_id = emp.org_unit_id
+        for _ in range(10):
+            if not curr_id:
+                break
+            unit = await db.get(OrgUnit, curr_id)
+            if not unit:
+                break
+            chain.append(unit)
+            curr_id = getattr(unit, "parent_id", None)
+
+        if chain:
+            unit_name = getattr(chain[0], "name_ar", None) or getattr(chain[0], "name", None)
+            if not level_3:
+                # البحث حسب رقم المستوى في الشجرة (إن وجد)، وإلا أخذ المستوى الثالث من الأعلى
+                for u in chain:
+                    lvl = getattr(u, "level", None) or getattr(u, "level_number", None)
+                    if lvl == 3:
+                        level_3 = getattr(u, "name_ar", None) or getattr(u, "name", None)
+                        break
+                if not level_3:
+                    top_down = list(reversed(chain))
+                    target = top_down[2] if len(top_down) >= 3 else chain[0]
+                    level_3 = getattr(target, "name_ar", None) or getattr(target, "name", None)
+
+    return unit_name, level_3
 
 
 @router.post("/login", response_model=TokenResponse)
@@ -23,6 +88,20 @@ async def login(data: LoginRequest, db: AsyncSession = Depends(get_db)):
     user, scope = await authenticate(
         db, data.phone_number.strip(), data.password, data.pin, data.otp
     )
+
+    is_staff = user.is_super_admin or bool({r.code for r in user.roles} & STAFF_ROLES)
+
+    if data.portal == "employee" and is_staff:
+        raise HTTPException(
+            status_code=403,
+            detail="هذا الحساب إداري، لا يمكن الدخول من بوابة الموظفين",
+        )
+    if data.portal == "staff" and not is_staff:
+        raise HTTPException(
+            status_code=403,
+            detail="هذه البوابة مخصصة للإدارة والموارد البشرية فقط، يرجى استخدام بوابة الموظفين",
+        )
+
     return TokenResponse(
         access_token=create_access_token(user.id, scope),
         requires_2fa_enrollment=(scope == "enroll"),
@@ -30,13 +109,42 @@ async def login(data: LoginRequest, db: AsyncSession = Depends(get_db)):
 
 
 @router.get("/me", response_model=MeResponse)
-async def me(user: User = Depends(get_current_user)):
+async def me(
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    full_name: str | None = None
+    org_unit_id: int | None = None
+    org_unit_name: str | None = None
+    org_level_3: str | None = None
+    job_title_name: str | None = None
+    work_start_date = None
+    governorate_code: str | None = None
+
+    if user.employee_id is not None:
+        emp = await db.get(Employee, user.employee_id)
+        if emp is not None:
+            parts = [p.strip() for p in (emp.first_name, emp.father_name, emp.last_name) if p and p.strip()]
+            full_name = (emp.full_name_spaced or "").strip() or " ".join(parts) or None
+            org_unit_id = emp.org_unit_id
+            org_unit_name, org_level_3 = await _resolve_org_info(db, emp)
+            job_title_name = emp.job_title_name or emp.central_agency_job_title
+            work_start_date = emp.work_start_date or emp.ministry_start_date or emp.state_start_date
+            governorate_code = emp.governorate_code
+
     return MeResponse(
         id=user.id,
         phone_number=user.phone_number,
         employee_id=user.employee_id,
         is_super_admin=user.is_super_admin,
         roles=[r.code for r in user.roles],
+        full_name=full_name,
+        org_unit_id=org_unit_id,
+        org_unit_name=org_unit_name,
+        org_level_3=org_level_3,
+        job_title_name=job_title_name,
+        work_start_date=work_start_date,
+        governorate_code=governorate_code,
     )
 
 

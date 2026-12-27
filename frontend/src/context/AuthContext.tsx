@@ -36,6 +36,9 @@ function normalizeUserMe(raw: Record<string, unknown>): UserMe {
     is_super_admin: Boolean(raw.is_super_admin),
     org_unit_id: (raw.org_unit_id as number) ?? null,
     org_unit_name: (raw.org_unit_name as string) ?? null,
+    org_level_3: (raw.org_level_3 as string) ?? null,
+    job_title_name: (raw.job_title_name as string) ?? null,
+    work_start_date: (raw.work_start_date as string) ?? null,
     governorate_code: (raw.governorate_code as string) ?? null,
     is_active: raw.is_active !== false,
     twofa_enabled: Boolean(raw.twofa_enabled ?? raw.is_2fa_enabled ?? false),
@@ -77,6 +80,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
     if (payload.pin?.trim()) cleanPayload.pin = payload.pin.trim();
     if (payload.otp?.trim()) cleanPayload.otp = payload.otp.trim();
+    if (payload.portal) cleanPayload.portal = payload.portal;
 
     const res = await api.post<TokenResponse>('/auth/login', cleanPayload);
 

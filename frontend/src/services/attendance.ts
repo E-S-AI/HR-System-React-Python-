@@ -12,6 +12,8 @@ import type {
   BiometricDeviceRead,
   BiometricDeviceUpdate,
   NoPunch72hAlertItem,
+  PlatformSyncParams,
+  PlatformSyncResult,
 } from '../types/attendance';
 
 // ============= BIOMETRIC DEVICES =============
@@ -140,6 +142,26 @@ export async function fetchSyncLogs(
 
   const res = await api.get<AttendanceSyncLogRead[]>('/attendance/sync-logs', {
     params,
+  });
+  return res.data;
+}
+
+// ============= PLATFORM API SYNC =============
+
+export async function syncPlatformAttendance(
+  params?: PlatformSyncParams
+): Promise<PlatformSyncResult> {
+  const cleanParams: Record<string, string | number | boolean> = {};
+  if (params?.date_from) cleanParams.date_from = params.date_from;
+  if (params?.date_to) cleanParams.date_to = params.date_to;
+  if (params?.department_id) cleanParams.department_id = params.department_id;
+  if (params?.direct_only && params?.department_id) {
+    cleanParams.direct_only = true;
+  }
+  if (params?.device_id) cleanParams.device_id = params.device_id;
+
+  const res = await api.post<PlatformSyncResult>('/attendance/sync', null, {
+    params: cleanParams,
   });
   return res.data;
 }

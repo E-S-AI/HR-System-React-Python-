@@ -816,7 +816,8 @@ async def build_attendance_report(
     status: str | None = None,
 ) -> bytes:
     from openpyxl import Workbook
-    from openpyxl.styles import Font
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
 
     from app.services.excel_utils import put_cell, workbook_bytes
 
@@ -836,60 +837,215 @@ async def build_attendance_report(
         q = q.where(Employee.id == employee_id)
     if status:
         q = q.where(AttendanceRecord.final_system_status == status)
-    rows = (
-        await db.execute(
-            q.order_by(AttendanceRecord.attendance_date, Employee.full_name_spaced)
+
+    rows = (await db.execute(q)).all()
+    org_names: dict[int, str] = {
+        u.id: u.name_ar for u in (await db.scalars(select(OrgUnit))).all()
+    }
+
+    # ترتيب منظم: الإدارة المركزية / الوحدة التنظيمية -> اسم الموظف -> التاريخ
+    def _sort_key(item):
+        rec, emp = item
+        unit = org_names.get(emp.org_unit_id, "") if emp.org_unit_id else (rec.platform_directorate or "غير محدد")
+        is_central = 0 if ("الوزارة" in unit or "المركزية" in unit or "وزارة التنمية" in unit) else 1
+        return (is_central, unit, emp.full_name_spaced or "", rec.attendance_date)
+
+    rows.sort(key=_sort_key)
+
+    # جلب السجلات غير المرتبطة لنفس الفترة في ورقة مستقلة للمراجعة
+    unmapped_rows = []
+    if not governorate_code and org_unit_id is None and employee_id is None:
+        unmapped_rows = list(
+            (
+                await db.scalars(
+                    select(AttendanceRecord)
+                    .where(
+                        AttendanceRecord.employee_id.is_(None),
+                        AttendanceRecord.attendance_date >= date_from,
+                        AttendanceRecord.attendance_date <= date_to,
+                    )
+                    .order_by(
+                        AttendanceRecord.platform_directorate,
+                        AttendanceRecord.biometric_employee_name,
+                        AttendanceRecord.attendance_date,
+                    )
+                )
+            ).all()
         )
-    ).all()
 
     wb = Workbook()
-    ws = wb.active
-    ws.title = "تقرير الحضور"
-    ws.sheet_view.rightToLeft = True
-    headers = [
-        "الكود", "اسم الموظف", "الرقم الوطني", "التاريخ", "أول دخول", "آخر خروج",
-        "الحالة", "تأخير (دقيقة)", "انصراف مبكر (دقيقة)", "رصيد البصمة",
-    ]
-    for col, h in enumerate(headers, start=1):
-        put_cell(ws, 1, col, h).font = Font(bold=True)
+    header_fill = PatternFill(start_color="0B2E25", end_color="0B2E25", fill_type="solid")
+    header_font = Font(bold=True, color="CEB682")
+    absent_fill = PatternFill(start_color="FDE8E8", end_color="FDE8E8", fill_type="solid")
+    warn_fill = PatternFill(start_color="FEF3C7", end_color="FEF3C7", fill_type="solid")
+    ok_fill = PatternFill(start_color="ECFDF5", end_color="ECFDF5", fill_type="solid")
 
-    present = absent = late_cnt = 0
+    def style_sheet(ws, col_widths: list[int]) -> None:
+        ws.sheet_view.rightToLeft = True
+        ws.freeze_panes = "A2"
+        if ws.max_row >= 1 and ws.max_column >= 1:
+            ws.auto_filter.ref = f"A1:{get_column_letter(ws.max_column)}{ws.max_row}"
+        for idx, width in enumerate(col_widths, start=1):
+            ws.column_dimensions[get_column_letter(idx)].width = width
+            cell = ws.cell(row=1, column=idx)
+            cell.fill = header_fill
+            cell.font = header_font
+            cell.alignment = Alignment(horizontal="center", vertical="center")
+
+    # تجميع إحصائيات المديريات + الإجماليات
+    dir_stats: dict[str, dict[str, int]] = {}
+    present = absent = late_cnt = early_cnt = missing_cnt = 0
     total_late = total_early = 0
+
+    # --- الورقة 1: ملخص المديريات والجهات ---
+    ws_dir = wb.active
+    ws_dir.title = "ملخص المديريات"
+
+    # --- الورقة 2: تفاصيل الحضور ---
+    ws_det = wb.create_sheet("تقرير الحضور التفصيلي")
+    det_headers = [
+        "الجهة / الوحدة التنظيمية",
+        "جهة البصامة",
+        "كود الموظف",
+        "معرف البصامة",
+        "اسم الموظف",
+        "الرقم الوطني",
+        "التاريخ",
+        "أول دخول",
+        "آخر خروج",
+        "حالة النظام",
+        "دقائق التأخير",
+        "دقائق الانصراف المبكر",
+        "ملاحظات",
+    ]
+    for col, h in enumerate(det_headers, start=1):
+        put_cell(ws_det, 1, col, h)
+
     for idx, (rec, emp) in enumerate(rows, start=2):
-        status_label = _STATUS_AR.get(rec.final_system_status or "", rec.final_system_status or "")
-        if rec.final_system_status in ("PRESENT", "LATE", "EARLY_LEAVE", "LATE_AND_EARLY"):
+        st = rec.final_system_status or ""
+        status_label = _STATUS_AR.get(st, st)
+        unit_name = (
+            org_names.get(emp.org_unit_id, "")
+            if emp.org_unit_id
+            else (rec.platform_directorate or "غير محدد")
+        )
+        stat = dir_stats.setdefault(
+            unit_name,
+            {"total": 0, "present": 0, "absent": 0, "late": 0, "early": 0, "missing": 0, "late_min": 0},
+        )
+        stat["total"] += 1
+
+        if st in ("PRESENT", "LATE", "EARLY_LEAVE", "LATE_AND_EARLY"):
             present += 1
-        if rec.final_system_status == "ABSENT":
+            stat["present"] += 1
+        if st == "ABSENT":
             absent += 1
+            stat["absent"] += 1
+        if st == "MISSING_PUNCH":
+            missing_cnt += 1
+            stat["missing"] += 1
         if rec.late_minutes > 0:
             late_cnt += 1
             total_late += rec.late_minutes
-        total_early += rec.early_leave_minutes
-        put_cell(ws, idx, 1, emp.employee_code)
-        put_cell(ws, idx, 2, emp.full_name_spaced)
-        put_cell(ws, idx, 3, emp.national_id)
-        put_cell(ws, idx, 4, rec.attendance_date.isoformat())
-        put_cell(ws, idx, 5, rec.first_in.strftime("%H:%M") if rec.first_in else "")
-        put_cell(ws, idx, 6, rec.last_out.strftime("%H:%M") if rec.last_out else "")
-        put_cell(ws, idx, 7, status_label)
-        put_cell(ws, idx, 8, rec.late_minutes)
-        put_cell(ws, idx, 9, rec.early_leave_minutes)
-        put_cell(ws, idx, 10, rec.final_system_status or "")
+            stat["late"] += 1
+            stat["late_min"] += rec.late_minutes
+        if rec.early_leave_minutes > 0:
+            early_cnt += 1
+            total_early += rec.early_leave_minutes
+            stat["early"] += 1
 
-    summary = wb.create_sheet("الملخص")
-    summary.sheet_view.rightToLeft = True
+        vals = [
+            unit_name,
+            rec.platform_directorate or "",
+            emp.employee_code or "",
+            rec.biometric_user_id,
+            emp.full_name_spaced,
+            emp.national_id or "",
+            rec.attendance_date.isoformat(),
+            rec.first_in.strftime("%H:%M:%S") if rec.first_in else "",
+            rec.last_out.strftime("%H:%M:%S") if rec.last_out else "",
+            status_label,
+            rec.late_minutes,
+            rec.early_leave_minutes,
+            rec.review_notes or "",
+        ]
+        row_fill = absent_fill if st == "ABSENT" else (
+            warn_fill if st in ("LATE", "EARLY_LEAVE", "LATE_AND_EARLY", "MISSING_PUNCH") else (
+                ok_fill if st == "PRESENT" else None
+            )
+        )
+        for c_idx, v in enumerate(vals, start=1):
+            c = put_cell(ws_det, idx, c_idx, v)
+            if row_fill is not None and c_idx == 10:
+                c.fill = row_fill
+
+    style_sheet(ws_det, [32, 32, 16, 14, 28, 16, 13, 12, 12, 18, 13, 16, 26])
+
+    # تعبئة الورقة 1: ملخص المديريات
+    dir_headers = [
+        "الجهة / المديرية",
+        "إجمالي السجلات",
+        "أيام الحضور",
+        "أيام الغياب",
+        "مرات التأخير",
+        "مجموع دقائق التأخير",
+        "مرات الانصراف المبكر",
+        "بصمات ناقصة",
+    ]
+    for col, h in enumerate(dir_headers, start=1):
+        put_cell(ws_dir, 1, col, h)
+
+    for r_idx, (unit_name, s) in enumerate(dir_stats.items(), start=2):
+        for c_idx, v in enumerate(
+            [unit_name, s["total"], s["present"], s["absent"], s["late"], s["late_min"], s["early"], s["missing"]],
+            start=1,
+        ):
+            put_cell(ws_dir, r_idx, c_idx, v)
+
+    style_sheet(ws_dir, [38, 16, 14, 14, 14, 20, 18, 14])
+
+    # --- الورقة 3: الملخص العام ---
+    ws_sum = wb.create_sheet("الملخص العام")
+    put_cell(ws_sum, 1, 1, "البند")
+    put_cell(ws_sum, 1, 2, "القيمة")
     items = [
         ("الفترة", f"{date_from.isoformat()} — {date_to.isoformat()}"),
-        ("إجمالي السجلات", len(rows)),
-        ("أيام حضور", present),
-        ("أيام غياب", absent),
+        ("عدد المديريات / الجهات", len(dir_stats)),
+        ("إجمالي السجلات المرتبطة", len(rows)),
+        ("سجلات غير مرتبطة بموظفين", len(unmapped_rows)),
+        ("أيام الحضور", present),
+        ("أيام الغياب", absent),
+        ("بصمات ناقصة (دخول أو خروج فقط)", missing_cnt),
         ("مرات التأخير", late_cnt),
         ("إجمالي دقائق التأخير", total_late),
+        ("مرات الانصراف المبكر", early_cnt),
         ("إجمالي دقائق الانصراف المبكر", total_early),
     ]
-    for i, (k, v) in enumerate(items, start=1):
-        summary.cell(row=i, column=1, value=k).font = Font(bold=True)
-        summary.cell(row=i, column=2, value=v)
+    for i, (k, v) in enumerate(items, start=2):
+        put_cell(ws_sum, i, 1, k).font = Font(bold=True)
+        put_cell(ws_sum, i, 2, v)
+    style_sheet(ws_sum, [34, 26])
+
+    # --- الورقة 4: غير المرتبطين للمراجعة ---
+    if unmapped_rows:
+        ws_un = wb.create_sheet("غير مرتبطين للمراجعة")
+        un_headers = ["معرف البصامة", "الاسم بالبصامة", "جهة البصامة", "التاريخ", "أول دخول", "آخر خروج", "الحالة بالبصامة"]
+        for col, h in enumerate(un_headers, start=1):
+            put_cell(ws_un, 1, col, h)
+        for r_idx, u in enumerate(unmapped_rows, start=2):
+            vals = [
+                u.biometric_user_id,
+                u.biometric_employee_name or "",
+                u.platform_directorate or "",
+                u.attendance_date.isoformat(),
+                u.first_in.strftime("%H:%M:%S") if u.first_in else "",
+                u.last_out.strftime("%H:%M:%S") if u.last_out else "",
+                u.platform_status or "",
+            ]
+            for c_idx, v in enumerate(vals, start=1):
+                put_cell(ws_un, r_idx, c_idx, v)
+        style_sheet(ws_un, [15, 30, 36, 13, 12, 12, 16])
+
     return workbook_bytes(wb)
 
 

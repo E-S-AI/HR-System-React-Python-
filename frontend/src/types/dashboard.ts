@@ -102,4 +102,59 @@ export interface DashboardSummary {
   by_category: DistributionItem[];
   recent_pending_leaves: PendingLeaveBrief[];
   recent_imports: RecentImportBrief[];
+  by_employment_status?: DistributionItem[];
+  by_employment_type?: DistributionItem[];
+  by_governorate_status?: GovernorateStatusRow[];
+}
+
+
+export interface GovernorateStatusRow {
+  governorate_code: string;
+  governorate_name_ar: string;
+  total: number;
+  active: number;
+  terminated: number;
+  permanent: number;
+  contract: number;
+  status_counts: Record<string, number>;
+}
+
+export interface StatusChangeEventItem {
+  log_id: number;
+  changed_at: string;
+  employee_id: number;
+  employee_name: string;
+  employee_code: string | null;
+  governorate_code: string;
+  governorate_name_ar: string;
+  org_unit_name_ar: string | null;
+  field_name: string;
+  field_label_ar: string;
+  old_value: string | null;
+  new_value: string | null;
+  change_reason: string | null;
+  changed_by_phone: string | null;
+}
+
+export interface GovernorateTrackingRow {
+  governorate_code: string;
+  governorate_name_ar: string;
+  total_changes: number;
+  status_changes: number;
+  contract_changes: number;
+  terminations: number;
+  new_hires: number;
+  transfers: number;
+}
+
+export interface StatusTrackingSummary {
+  date_from: string;
+  date_to: string;
+  total_changes: number;
+  terminations_by_date_count: number;
+  by_field: DistributionItem[];
+  by_new_status: DistributionItem[];
+  by_new_contract_type: DistributionItem[];
+  by_governorate: GovernorateTrackingRow[];
+  events: StatusChangeEventItem[];
 }

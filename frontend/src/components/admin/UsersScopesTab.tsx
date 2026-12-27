@@ -64,6 +64,9 @@ export function UsersScopesTab() {
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
   const [staffRole, setStaffRole] = useState<'CENTRAL_ADMIN' | 'CENTRAL_HR' | 'DIRECTORATE_HR'>('CENTRAL_HR');
+  const [staffOrgUnit, setStaffOrgUnit] = useState('');
+  const [staffGov, setStaffGov] = useState('');
+  const [staffIncludeSub, setStaffIncludeSub] = useState(true);
   const [creating, setCreating] = useState(false);
   const [createdPin, setCreatedPin] = useState<string | null>(null);
 
@@ -157,6 +160,9 @@ export function UsersScopesTab() {
     setPhone('');
     setPassword('');
     setStaffRole('CENTRAL_HR');
+    setStaffOrgUnit('');
+    setStaffGov('');
+    setStaffIncludeSub(true);
     setCreatedPin(null);
     setErrorMsg(null);
   };
@@ -188,6 +194,10 @@ export function UsersScopesTab() {
         setErrorMsg('رقم الهاتف وكلمة السر مطلوبان.');
         return;
       }
+      if (staffRole === 'DIRECTORATE_HR' && !staffOrgUnit && !staffGov) {
+        setErrorMsg('يجب اختيار المديرية الفرعية (الوحدة التنظيمية) أو المحافظة.');
+        return;
+      }
       setCreating(true);
       setErrorMsg(null);
       try {
@@ -196,6 +206,13 @@ export function UsersScopesTab() {
           password,
           role_code: staffRole,
           employee_id: selectedEmp?.id || null,
+          ...(staffRole === 'DIRECTORATE_HR'
+            ? {
+                org_unit_id: staffOrgUnit ? Number(staffOrgUnit) : null,
+                governorate_code: staffGov || null,
+                include_sub_units: staffIncludeSub,
+              }
+            : {}),
         });
         setCreatedPin(result.static_pin);
         setSuccessMsg(`تم إنشاء الحساب الإداري بنجاح. الرمز السري: ${result.static_pin}`);
@@ -738,7 +755,11 @@ export function UsersScopesTab() {
                   </label>
                   <select
                     value={staffRole}
-                    onChange={(e) => setStaffRole(e.target.value as any)}
+                    onChange={(e) =>
+                      setStaffRole(
+                        e.target.value as 'CENTRAL_ADMIN' | 'CENTRAL_HR' | 'DIRECTORATE_HR'
+                      )
+                    }
                     className="w-full px-3 py-2 border-2 border-[#BBA168]/40 rounded-xl text-xs bg-white focus:border-[#9E824C] focus:outline-none"
                   >
                     <option value="CENTRAL_ADMIN">مسؤول النظام</option>
@@ -746,6 +767,63 @@ export function UsersScopesTab() {
                     <option value="DIRECTORATE_HR">موارد بشرية فرعية</option>
                   </select>
                 </div>
+
+                {staffRole === 'DIRECTORATE_HR' && (
+                  <div className="bg-[#FAF7F0] border border-[#BBA168]/50 rounded-xl p-3 space-y-2.5">
+                    <p className="text-xs font-extrabold text-[#0B2E25]">
+                      تحديد الفرعية (إلزامي لـ HR الفرعي) *
+                    </p>
+                    <div>
+                      <label className="block text-xs font-bold mb-1 text-[#0B2E25]">
+                        المديرية / الوحدة التنظيمية
+                      </label>
+                      <select
+                        value={staffOrgUnit}
+                        onChange={(e) => {
+                          setStaffOrgUnit(e.target.value);
+                          if (e.target.value) setStaffGov('');
+                        }}
+                        className="w-full px-2.5 py-2 border-2 border-[#BBA168]/40 rounded-xl text-xs bg-white focus:border-[#9E824C] focus:outline-none"
+                      >
+                        <option value="">— اختر المديرية الفرعية —</option>
+                        {orgUnits.map((o) => (
+                          <option key={o.id} value={o.id}>
+                            {o.name_ar}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold mb-1 text-[#0B2E25]">
+                        أو حسب المحافظة
+                      </label>
+                      <select
+                        value={staffGov}
+                        onChange={(e) => {
+                          setStaffGov(e.target.value);
+                          if (e.target.value) setStaffOrgUnit('');
+                        }}
+                        className="w-full px-2.5 py-2 border-2 border-[#BBA168]/40 rounded-xl text-xs bg-white focus:border-[#9E824C] focus:outline-none"
+                      >
+                        <option value="">— اختر المحافظة —</option>
+                        {governorates.map((g) => (
+                          <option key={g.code} value={g.code}>
+                            {g.name_ar}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <label className="flex items-center gap-1.5 text-xs font-bold text-[#0B2E25] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={staffIncludeSub}
+                        onChange={(e) => setStaffIncludeSub(e.target.checked)}
+                        className="accent-[#0B2E25]"
+                      />
+                      يشمل الوحدات الفرعية التابعة لها
+                    </label>
+                  </div>
+                )}
               </>
             )}
 

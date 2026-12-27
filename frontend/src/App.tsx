@@ -3,7 +3,9 @@ import { BrowserRouter, Link, Navigate, Route, Routes } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { LabelsProvider } from './context/LabelsContext';
 import { Layout } from './components/Layout';
+import { SplashScreen } from './components/SplashScreen';
 import { LoginPage } from './pages/LoginPage';
+import { AdminLoginPage } from './pages/AdminLoginPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { OrgUnitsPage } from './pages/OrgUnitsPage';
 import { EmployeesPage } from './pages/EmployeesPage';
@@ -80,8 +82,10 @@ export default function App() {
     <BrowserRouter>
       <AuthProvider>
         <LabelsProvider>
+          <SplashScreen />
           <Routes>
             <Route path="/login" element={<LoginPage />} />
+            <Route path="/admin/login" element={<AdminLoginPage />} />
             <Route
               path="/"
               element={

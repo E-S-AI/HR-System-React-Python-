@@ -15,7 +15,6 @@ export function toAsciiDigits(input: string): string {
   });
 }
 
-
 function normalizePayloadDigits(value: unknown): unknown {
   if (typeof value === 'string') {
     return toAsciiDigits(value);
@@ -23,7 +22,12 @@ function normalizePayloadDigits(value: unknown): unknown {
   if (Array.isArray(value)) {
     return value.map(normalizePayloadDigits);
   }
-  if (value && typeof value === 'object' && !(value instanceof FormData) && !(value instanceof Blob)) {
+  if (
+    value &&
+    typeof value === 'object' &&
+    !(value instanceof FormData) &&
+    !(value instanceof Blob)
+  ) {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
       out[k] = normalizePayloadDigits(v);
@@ -43,7 +47,14 @@ export const api = axios.create({
 api.interceptors.request.use((config) => {
   const token = localStorage.getItem('hrms_token');
   if (token && config.headers) {
-    config.headers.Authorization = `Bearer ${token}`;
+    // لا تستبدل ترويسة Authorization إذا كان الطلب يمرّر توكن خاصاً به (مثل enrollToken لتفعيل 2FA)
+    const existingAuth =
+      config.headers.get?.('Authorization') ??
+      config.headers.Authorization ??
+      config.headers.authorization;
+    if (!existingAuth) {
+      config.headers.Authorization = `Bearer ${token}`;
+    }
   }
   if (config.data && !(config.data instanceof FormData)) {
     config.data = normalizePayloadDigits(config.data);
@@ -59,7 +70,10 @@ api.interceptors.response.use(
   (error: AxiosError) => {
     if (error.response?.status === 401) {
       const isAuthPath = error.config?.url?.includes('/auth/');
-      if (!isAuthPath && window.location.pathname !== '/login') {
+      const onLoginPage =
+        window.location.pathname === '/login' ||
+        window.location.pathname === '/admin/login';
+      if (!isAuthPath && !onLoginPage) {
         localStorage.removeItem('hrms_token');
         window.location.href = '/login';
       }
@@ -74,7 +88,7 @@ export interface ApiFieldError {
   message: string;
 }
 
-/** ط§ط³طھط®ط±ط§ط¬ ط±ط³ط§ظ„ط© ط§ظ„ط®ط·ط£ ط§ظ„ط¹ط±ط¨ظٹط© ط§ظ„ظ…ظˆط­ط¯ط© ظ…ظ† ط±ط¯ظˆط¯ ط§ظ„ط³ظٹط±ظپط± (401/403/404/422/500) */
+/** استخراج رسالة الخطأ العربية الموحدة من ردود السيرفر (401/403/404/422/500) */
 export function extractErrorMessage(err: unknown): {
   summary: string;
   fieldErrors: ApiFieldError[];
@@ -91,13 +105,13 @@ export function extractErrorMessage(err: unknown): {
     }
     if (Array.isArray(data?.detail) && data.detail.length > 0) {
       return {
-        summary: data.detail.map((d) => d.msg || 'ط¨ظٹط§ظ†ط§طھ ط؛ظٹط± طµط§ظ„ط­ط©').join('طŒ '),
+        summary: data.detail.map((d) => d.msg || 'بيانات غير صالحة').join('، '),
         fieldErrors,
       };
     }
     if (!err.response) {
       return {
-        summary: 'طھط¹ط°ط± ط§ظ„ط§طھطµط§ظ„ ط¨ط§ظ„ط®ط§ط¯ظ… (طھط£ظƒط¯ ظ…ظ† طھط´ط؛ظٹظ„ Backend ط¹ظ„ظ‰ ط§ظ„ظ…ظ†ظپط° 8000)',
+        summary: 'تعذر الاتصال بالخادم (تأكد من تشغيل Backend على المنفذ 8000)',
         fieldErrors: [],
       };
     }
@@ -105,5 +119,5 @@ export function extractErrorMessage(err: unknown): {
   if (err instanceof Error) {
     return { summary: err.message, fieldErrors: [] };
   }
-  return { summary: 'ط­ط¯ط« ط®ط·ط£ ط؛ظٹط± ظ…طھظˆظ‚ط¹طŒ ظٹط±ط¬ظ‰ ط§ظ„ظ…ط­ط§ظˆظ„ط© ظ…ط±ط© ط£ط®ط±ظ‰', fieldErrors: [] };
+  return { summary: 'حدث خطأ غير متوقع، يرجى المحاولة مرة أخرى', fieldErrors: [] };
 }

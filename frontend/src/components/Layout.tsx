@@ -18,6 +18,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { useLabels } from '../context/LabelsContext';
 import { BrandLogo } from './BrandLogo';
+import { MinistryFooter, MinistryWatermark } from './MinistryFooter';
 
 interface NavItem {
   to: string;
@@ -26,42 +27,44 @@ interface NavItem {
   roles: string[];
 }
 
+const HR_ROLES = ['CENTRAL_ADMIN', 'CENTRAL_HR', 'DIRECTORATE_HR'];
+
 const NAV_ITEMS: NavItem[] = [
   {
     to: '/',
     label: 'لوحة القيادة المركزية',
     icon: LayoutDashboard,
-    roles: ['CENTRAL_ADMIN', 'CENTRAL_HR', 'DIRECTORATE_HR'],
+    roles: HR_ROLES,
   },
   {
     to: '/employees',
     label: 'شؤون الموظفين والذاتية',
     icon: Users,
-    roles: ['CENTRAL_ADMIN', 'CENTRAL_HR', 'DIRECTORATE_HR'],
+    roles: HR_ROLES,
   },
   {
     to: '/org-units',
     label: 'الهيكل التنظيمي',
     icon: Network,
-    roles: ['CENTRAL_ADMIN', 'CENTRAL_HR', 'DIRECTORATE_HR'],
+    roles: HR_ROLES,
   },
   {
     to: '/imports-exports',
     label: 'الاستيراد والتصدير (Excel)',
     icon: FileSpreadsheet,
-    roles: ['CENTRAL_ADMIN', 'CENTRAL_HR', 'DIRECTORATE_HR'],
+    roles: HR_ROLES,
   },
   {
     to: '/leaves',
     label: 'الإجازات والأرصدة والنماذج',
     icon: CalendarCheck2,
-    roles: ['CENTRAL_ADMIN', 'CENTRAL_HR', 'DIRECTORATE_HR', 'EMPLOYEE'],
+    roles: [...HR_ROLES, 'EMPLOYEE'],
   },
   {
     to: '/attendance',
     label: 'الحضور والبصمة الذكية',
     icon: Fingerprint,
-    roles: ['CENTRAL_ADMIN', 'CENTRAL_HR', 'DIRECTORATE_HR'],
+    roles: HR_ROLES,
   },
   {
     to: '/schedules-holidays',
@@ -84,12 +87,12 @@ export function Layout() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
   const visibleNavItems = NAV_ITEMS.filter((item) => hasRole(...item.roles));
-
   const primaryRole = user?.roles?.[0] || 'EMPLOYEE';
 
   const handleLogout = () => {
+    const isStaff = hasRole(...HR_ROLES);
     logout();
-    navigate('/login');
+    navigate(isStaff ? '/admin/login' : '/login', { replace: true });
   };
 
   return (
@@ -108,28 +111,23 @@ export function Layout() {
           sidebarOpen ? 'translate-x-0' : 'translate-x-full'
         }`}
       >
-        {/* رأس القائمة الجانبية */}
-        <div className="p-5 border-b border-[#BBA168]/25 flex items-center justify-between bg-[#061F18]/50">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-lg bg-[#BBA168]/15 border border-[#BBA168] flex flex-col items-center justify-center text-[#BBA168]">
-              <span className="text-[7px] leading-none tracking-tighter">★ ★ ★</span>
-              <span className="font-bold text-xs mt-0.5">HRMS</span>
+        {/* رأس القائمة الجانبية بالشعار الرسمي الموحد */}
+        <div className="p-4 border-b border-[#BBA168]/25 bg-[#061F18]/60 space-y-2.5">
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex-1 flex justify-center">
+              <BrandLogo variant="dark" size="md" />
             </div>
-            <div>
-              <h1 className="font-bold text-sm text-white leading-snug">
-                وزارة التنمية الإدارية
-              </h1>
-              <p className="text-[11px] text-[#CEB682] font-medium">
-                نظام الموارد البشرية المركزي
-              </p>
-            </div>
+            <button
+              type="button"
+              onClick={() => setSidebarOpen(false)}
+              className="lg:hidden text-[#CEB682] hover:text-white p-1"
+            >
+              <X className="w-5 h-5" />
+            </button>
           </div>
-          <button
-            onClick={() => setSidebarOpen(false)}
-            className="lg:hidden text-[#CEB682] hover:text-white"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <p className="text-[11px] text-[#CEB682] font-bold text-center">
+            نظام الموارد البشرية المركزي
+          </p>
         </div>
 
         {/* روابط التنقل حسب الصلاحيات */}
@@ -176,6 +174,7 @@ export function Layout() {
             </div>
           </div>
           <button
+            type="button"
             onClick={handleLogout}
             className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-lg text-xs font-semibold bg-red-950/60 hover:bg-red-900 text-red-200 border border-red-800/50 transition-colors cursor-pointer"
           >
@@ -186,11 +185,15 @@ export function Layout() {
       </aside>
 
       {/* منطقة المحتوى الرئيسية */}
-      <div className="flex-1 flex flex-col min-w-0">
+      <div className="flex-1 flex flex-col min-w-0 min-h-screen relative">
+        {/* العلامة المائية للشعار في خلفية جميع الصفحات الداخلية */}
+        <MinistryWatermark />
+
         {/* الشريط العلوي (Topbar) */}
-        <header className="h-18 bg-white border-b-2 border-[#BBA168]/40 px-6 flex items-center justify-between sticky top-0 z-20 shadow-xs">
+        <header className="h-20 bg-white/95 backdrop-blur-xs border-b-2 border-[#BBA168]/40 px-6 flex items-center justify-between sticky top-0 z-20 shadow-xs">
           <div className="flex items-center gap-4">
             <button
+              type="button"
               onClick={() => setSidebarOpen(true)}
               className="lg:hidden p-2 rounded-lg text-[#0B2E25] hover:bg-[#F4EFE2]"
             >
@@ -212,9 +215,12 @@ export function Layout() {
         </header>
 
         {/* محتوى الصفحة */}
-        <main className="flex-1 p-6 max-w-7xl w-full mx-auto">
+        <main className="relative z-10 flex-1 p-6 max-w-7xl w-full mx-auto">
           <Outlet />
         </main>
+
+        {/* التذييل الرسمي بالزخرفة الهندسية في جميع الصفحات الداخلية */}
+        <MinistryFooter />
       </div>
     </div>
   );

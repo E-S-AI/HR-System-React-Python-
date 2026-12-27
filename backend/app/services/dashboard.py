@@ -1,14 +1,20 @@
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+from fastapi import HTTPException
 from sqlalchemy import exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.models import (
     AppointmentCategory,
     Employee,
+    EmployeeChangeLog,
     Governorate,
     ImportJob,
     LeaveRequest,
     LeaveType,
+    OrgUnit,
     User,
 )
 from app.schemas.dashboard import (
@@ -17,11 +23,15 @@ from app.schemas.dashboard import (
     DistributionItem,
     ExpiringAssignmentItem,
     ExpiringLeaveItem,
+    GovernorateStatusRow,
+    GovernorateTrackingRow,
     LeaveKPIs,
     LockedUserItem,
     NoPunch72hItem,
     PendingLeaveBrief,
     RecentImportBrief,
+    StatusChangeEventItem,
+    StatusTrackingSummary,
     WorkforceKPIs,
 )
 from app.services.scope import get_scope
@@ -385,6 +395,93 @@ async def get_dashboard_summary(db: AsyncSession, actor: User) -> DashboardSumma
         for item in no_punch[:20]
     ]
 
+    # 9. التوزيع الشامل لكل الحالات الوظيفية ونوع التعيين ومقارنة المركزية والفرعيات
+    status_expr = func.coalesce(
+        func.nullif(func.trim(Employee.employment_status), ""), "غير محدد"
+    )
+    type_expr = func.coalesce(
+        func.nullif(func.trim(Employee.permanent_or_contract), ""), "غير محدد"
+    )
+    is_active_expr = Employee.termination_date.is_(None)
+
+    st_rows = (
+        await db.execute(
+            select(status_expr.label("st"), func.count(Employee.id).label("cnt"))
+            .where(*emp_conds)
+            .group_by(status_expr)
+            .order_by(func.count(Employee.id).desc())
+        )
+    ).all()
+    by_employment_status = [
+        DistributionItem(code=r.st, label_ar=r.st, count=r.cnt) for r in st_rows
+    ]
+
+    tp_rows = (
+        await db.execute(
+            select(type_expr.label("tp"), func.count(Employee.id).label("cnt"))
+            .where(*emp_conds)
+            .group_by(type_expr)
+            .order_by(func.count(Employee.id).desc())
+        )
+    ).all()
+    by_employment_type = [
+        DistributionItem(code=r.tp, label_ar=r.tp, count=r.cnt) for r in tp_rows
+    ]
+
+    gov_meta = {
+        g.governorate_code: g.governorate_name_ar
+        for g in (await db.scalars(select(Governorate).order_by(Governorate.id))).all()
+    }
+    gov_st_rows = (
+        await db.execute(
+            select(
+                Employee.governorate_code,
+                status_expr.label("st"),
+                type_expr.label("tp"),
+                is_active_expr.label("is_active"),
+                func.count(Employee.id).label("cnt"),
+            )
+            .where(*emp_conds)
+            .group_by(
+                Employee.governorate_code,
+                status_expr,
+                type_expr,
+                is_active_expr,
+            )
+        )
+    ).all()
+
+    gov_agg: dict[str, dict] = {}
+    for r in gov_st_rows:
+        g = gov_agg.setdefault(
+            r.governorate_code,
+            {
+                "governorate_code": r.governorate_code,
+                "governorate_name_ar": gov_meta.get(r.governorate_code, r.governorate_code),
+                "total": 0,
+                "active": 0,
+                "terminated": 0,
+                "permanent": 0,
+                "contract": 0,
+                "status_counts": {},
+            },
+        )
+        g["total"] += r.cnt
+        if r.is_active:
+            g["active"] += r.cnt
+        else:
+            g["terminated"] += r.cnt
+        if r.tp == "مثبت":
+            g["permanent"] += r.cnt
+        elif r.tp == "متعاقد":
+            g["contract"] += r.cnt
+        g["status_counts"][r.st] = g["status_counts"].get(r.st, 0) + r.cnt
+
+    by_governorate_status = [
+        GovernorateStatusRow(**v)
+        for v in sorted(gov_agg.values(), key=lambda x: x["total"], reverse=True)
+    ]
+
     return DashboardSummary(
         workforce=workforce,
         leaves=leaves,
@@ -397,6 +494,219 @@ async def get_dashboard_summary(db: AsyncSession, actor: User) -> DashboardSumma
         ),
         by_governorate=by_governorate,
         by_category=by_category,
+        by_employment_status=by_employment_status,
+        by_employment_type=by_employment_type,
+        by_governorate_status=by_governorate_status,
         recent_pending_leaves=recent_pending_leaves,
         recent_imports=recent_imports,
+    )
+
+
+_TRACKED_FIELDS = (
+    "employment_status",
+    "permanent_or_contract",
+    "termination_date",
+    "governorate_code",
+    "org_unit_id",
+    "__created__",
+)
+
+_FIELD_LABELS_AR = {
+    "employment_status": "الحالة الوظيفية",
+    "permanent_or_contract": "التثبيت / التعاقد",
+    "termination_date": "تاريخ إنهاء الخدمة",
+    "governorate_code": "النقل بين الجهات / المحافظات",
+    "org_unit_id": "النقل بين الوحدات التنظيمية",
+    "__created__": "إضافة / تعيين جديد",
+}
+
+
+def _collect_subtree_ids(units: list[OrgUnit], root_id: int) -> set[int]:
+    children: dict[int | None, list[int]] = {}
+    for u in units:
+        children.setdefault(u.parent_id, []).append(u.id)
+    result = {root_id}
+    stack = [root_id]
+    while stack:
+        cur = stack.pop()
+        for child_id in children.get(cur, []):
+            if child_id not in result:
+                result.add(child_id)
+                stack.append(child_id)
+    return result
+
+
+async def get_status_tracking(
+    db: AsyncSession,
+    actor: User,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    governorate_code: str | None = None,
+    org_unit_id: int | None = None,
+    field_name: str | None = None,
+    status_value: str | None = None,
+    limit: int = 200,
+) -> StatusTrackingSummary:
+    tz = ZoneInfo(settings.timezone)
+    today_local = datetime.now(tz).date()
+    d_to = date_to or today_local
+    d_from = date_from or (d_to - timedelta(days=30))
+    if d_from > d_to:
+        raise HTTPException(status_code=422, detail="تاريخ البداية يجب أن يسبق تاريخ النهاية")
+
+    start_dt = datetime.combine(d_from, time.min, tzinfo=tz)
+    end_dt = datetime.combine(d_to + timedelta(days=1), time.min, tzinfo=tz)
+
+    scope = await get_scope(db, actor)
+    all_units = list((await db.scalars(select(OrgUnit))).all())
+    unit_names = {u.id: u.name_ar for u in all_units}
+    gov_names = {
+        g.governorate_code: g.governorate_name_ar
+        for g in (await db.scalars(select(Governorate))).all()
+    }
+
+    emp_conds = []
+    if scope is not None:
+        emp_conds.append(scope.employee_filter())
+    if governorate_code:
+        emp_conds.append(Employee.governorate_code == governorate_code)
+    if org_unit_id is not None:
+        sub_ids = _collect_subtree_ids(all_units, org_unit_id)
+        emp_conds.append(Employee.org_unit_id.in_(sub_ids))
+
+    terminations_by_date_count = (
+        await db.scalar(
+            select(func.count(Employee.id)).where(
+                *emp_conds,
+                Employee.termination_date.is_not(None),
+                Employee.termination_date >= d_from,
+                Employee.termination_date <= d_to,
+            )
+        )
+        or 0
+    )
+
+    log_conds = [
+        EmployeeChangeLog.changed_at >= start_dt,
+        EmployeeChangeLog.changed_at < end_dt,
+        EmployeeChangeLog.field_name.in_(_TRACKED_FIELDS),
+        *emp_conds,
+    ]
+    if field_name:
+        log_conds.append(EmployeeChangeLog.field_name == field_name)
+    if status_value:
+        log_conds.append(EmployeeChangeLog.new_value == status_value)
+
+    rows = (
+        await db.execute(
+            select(
+                EmployeeChangeLog,
+                Employee.full_name_spaced,
+                Employee.employee_code,
+                Employee.governorate_code,
+                Employee.org_unit_id,
+                User.phone_number,
+            )
+            .join(Employee, Employee.id == EmployeeChangeLog.employee_id)
+            .outerjoin(User, User.id == EmployeeChangeLog.changed_by_user_id)
+            .where(*log_conds)
+            .order_by(EmployeeChangeLog.changed_at.desc(), EmployeeChangeLog.id.desc())
+        )
+    ).all()
+
+    field_counts: dict[str, int] = {}
+    new_status_counts: dict[str, int] = {}
+    new_type_counts: dict[str, int] = {}
+    gov_track: dict[str, dict] = {}
+    events: list[StatusChangeEventItem] = []
+
+    def _humanize(f_name: str, val: str | None) -> str | None:
+        if val is None or val == "":
+            return None
+        if f_name == "governorate_code":
+            return gov_names.get(val, val)
+        if f_name == "org_unit_id":
+            return unit_names.get(int(val), val) if val.isdigit() else val
+        return val
+
+    for log, emp_name, emp_code, g_code, ou_id, actor_phone in rows:
+        fn = log.field_name
+        field_counts[fn] = field_counts.get(fn, 0) + 1
+
+        if fn == "employment_status":
+            st_val = (log.new_value or "").strip() or "غير محدد"
+            new_status_counts[st_val] = new_status_counts.get(st_val, 0) + 1
+        elif fn == "permanent_or_contract":
+            tp_val = (log.new_value or "").strip() or "غير محدد"
+            new_type_counts[tp_val] = new_type_counts.get(tp_val, 0) + 1
+
+        gt = gov_track.setdefault(
+            g_code,
+            {
+                "governorate_code": g_code,
+                "governorate_name_ar": gov_names.get(g_code, g_code),
+                "total_changes": 0,
+                "status_changes": 0,
+                "contract_changes": 0,
+                "terminations": 0,
+                "new_hires": 0,
+                "transfers": 0,
+            },
+        )
+        gt["total_changes"] += 1
+        if fn == "employment_status":
+            gt["status_changes"] += 1
+        elif fn == "permanent_or_contract":
+            gt["contract_changes"] += 1
+        elif fn == "termination_date" and log.new_value:
+            gt["terminations"] += 1
+        elif fn == "__created__":
+            gt["new_hires"] += 1
+        elif fn in ("governorate_code", "org_unit_id"):
+            gt["transfers"] += 1
+
+        if len(events) < limit:
+            events.append(
+                StatusChangeEventItem(
+                    log_id=log.id,
+                    changed_at=log.changed_at,
+                    employee_id=log.employee_id,
+                    employee_name=emp_name,
+                    employee_code=emp_code,
+                    governorate_code=g_code,
+                    governorate_name_ar=gov_names.get(g_code, g_code),
+                    org_unit_name_ar=unit_names.get(ou_id) if ou_id else None,
+                    field_name=fn,
+                    field_label_ar=_FIELD_LABELS_AR.get(fn, fn),
+                    old_value=_humanize(fn, log.old_value),
+                    new_value=_humanize(fn, log.new_value),
+                    change_reason=log.change_reason,
+                    changed_by_phone=actor_phone,
+                )
+            )
+
+    return StatusTrackingSummary(
+        date_from=d_from,
+        date_to=d_to,
+        total_changes=len(rows),
+        terminations_by_date_count=terminations_by_date_count,
+        by_field=[
+            DistributionItem(
+                code=k, label_ar=_FIELD_LABELS_AR.get(k, k), count=v
+            )
+            for k, v in sorted(field_counts.items(), key=lambda x: x[1], reverse=True)
+        ],
+        by_new_status=[
+            DistributionItem(code=k, label_ar=k, count=v)
+            for k, v in sorted(new_status_counts.items(), key=lambda x: x[1], reverse=True)
+        ],
+        by_new_contract_type=[
+            DistributionItem(code=k, label_ar=k, count=v)
+            for k, v in sorted(new_type_counts.items(), key=lambda x: x[1], reverse=True)
+        ],
+        by_governorate=[
+            GovernorateTrackingRow(**v)
+            for v in sorted(gov_track.values(), key=lambda x: x["total_changes"], reverse=True)
+        ],
+        events=events,
     )

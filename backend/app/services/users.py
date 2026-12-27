@@ -9,6 +9,9 @@ from app.core.security import generate_pin, hash_secret
 from app.models import Employee, Role, User
 from app.schemas.user import StaffCreate, UserCreate
 from app.services.scope import get_scope
+from sqlalchemy import select, text
+from app.models.org import OrgUnit, UserScope
+
 
 PRIVILEGED = {"CENTRAL_ADMIN", "CENTRAL_HR", "DIRECTORATE_HR"}
 
@@ -84,12 +87,33 @@ async def create_staff_account(
     role = await db.scalar(select(Role).where(Role.code == data.role_code))
     if role is None:
         raise HTTPException(status_code=422, detail="الدور غير موجود، شغّل seed")
+
     if data.employee_id is not None:
         employee = await db.get(Employee, data.employee_id)
         if employee is None:
             raise HTTPException(status_code=404, detail="الموظف غير موجود")
         if await db.scalar(select(User.id).where(User.employee_id == employee.id)):
             raise HTTPException(status_code=409, detail="لهذا الموظف حساب مسبقاً")
+
+    gov_code = (data.governorate_code or "").strip() or None
+    if data.role_code == "DIRECTORATE_HR":
+        if data.org_unit_id is None and gov_code is None:
+            raise HTTPException(
+                status_code=422,
+                detail="يجب تحديد المديرية (الوحدة التنظيمية) أو المحافظة لحساب الموارد البشرية الفرعية",
+            )
+        if data.org_unit_id is not None:
+            if await db.get(OrgUnit, data.org_unit_id) is None:
+                raise HTTPException(status_code=404, detail="الوحدة التنظيمية غير موجودة")
+        if gov_code is not None:
+            gov_exists = await db.scalar(
+                text(
+                    "SELECT 1 FROM governorates_matrix WHERE governorate_code = :code"
+                ),
+                {"code": gov_code},
+            )
+            if not gov_exists:
+                raise HTTPException(status_code=404, detail="المحافظة غير موجودة")
 
     pin = generate_pin()  # مؤقت: لأول دخول وتفعيل Google Authenticator فقط
     user = User(
@@ -103,12 +127,21 @@ async def create_staff_account(
     user.roles.append(role)
     db.add(user)
     try:
+        await db.flush()
+        if data.role_code == "DIRECTORATE_HR":
+            db.add(
+                UserScope(
+                    user_id=user.id,
+                    org_unit_id=data.org_unit_id,
+                    governorate_code=gov_code,
+                    include_sub_units=data.include_sub_units,
+                )
+            )
         await db.commit()
     except IntegrityError:
         await db.rollback()
         raise HTTPException(status_code=409, detail="رقم الهاتف مستخدم لحساب آخر")
     return user, pin
-
 
 async def reset_password(
     db: AsyncSession, actor: User, user_id: int, new_password: str
