@@ -29,7 +29,11 @@ from app.schemas.leave_request import (
     LeaveRequestRead,
 )
 from app.services.holidays import load_holidays
-from app.services.leave_balances import visible_employee
+from app.services.leave_balances import (
+    compute_available_snapshot,
+    get_or_create_policy,
+    visible_employee,
+)
 from app.services.leave_rules import (
     add_months,
     admin_minutes,
@@ -136,11 +140,10 @@ def _plan_request(lt: LeaveType, data: LeaveRequestCreate, schedules, holidays) 
             )
         lo, hi = lt.min_duration_minutes, lt.max_duration_minutes
         try:
-            # أقل من ساعة تُحسب ساعة كاملة، وأكثر من ساعتين مرفوض
             minutes = charged_hourly_minutes(minutes_between(st, et), lo, hi)
         except ValueError as exc:
             if str(exc) == "over_max":
-                raise _bad(422, f"الإجازة الساعية لا تزيد عن {hi} دقيقة (ساعتان)")
+                raise _bad(422, f"الإجازة الساعية لا تزيد عن {hi} دقيقة")
             raise _bad(422, str(exc))
         return {
             "start": start,
@@ -250,30 +253,34 @@ async def create_request(db: AsyncSession, user: User, data: LeaveRequestCreate)
     if lt is None or not lt.allow_employee_request:
         raise _bad(422, "نوع الطلب غير متاح")
 
+    pol = await get_or_create_policy(db)
+
     start = data.start_date
     end = data.end_date or start
     schedules = await _schedules_between(db, start, end)
     holidays = await load_holidays(db, start - timedelta(days=60), end + timedelta(days=60))
     plan = _plan_request(lt, data, schedules, holidays)
+
     # المتعاقد لا يحق له إجازة إدارية أو ساعية في أول أشهر من بدء العمل بالدولة
     if lt.deducts_balance and employee.permanent_or_contract == "متعاقد":
-        months = settings.contract_admin_leave_wait_months
-        eligible_from = add_months(employee.state_start_date, months)
-        if plan["start"] < eligible_from:
-            raise _bad(
-                422,
-                f"لا يحق للموظف المتعاقد إجازة إدارية أو ساعية خلال أول {months} أشهر "
-                f"من بدء العمل بالدولة، ويبدأ استحقاقه بتاريخ {eligible_from.isoformat()}",
-            )
+        months = pol.contract_wait_months
+        if months > 0:
+            eligible_from = add_months(employee.state_start_date, months)
+            if plan["start"] < eligible_from:
+                raise _bad(
+                    422,
+                    f"لا يحق للموظف المتعاقد إجازة إدارية أو ساعية خلال أول {months} أشهر "
+                    f"من بدء العمل بالدولة، ويبدأ استحقاقه بتاريخ {eligible_from.isoformat()}",
+                )
 
-    # فترة التجربة: لا إجازة إدارية قبل 3 أشهر من تاريخ المباشرة في الدولة (لكل الموظفين)
-    if lt.code == "ADMIN":
-        eligible_from = add_months(employee.state_start_date, 3)
+    # فترة الانتظار / التجربة لفتح الإجازات الإدارية (قابلة للتعديل من لوحة الأدمن)
+    if lt.code == "ADMIN" and pol.accrual_unlock_months > 0:
+        eligible_from = add_months(employee.state_start_date, pol.accrual_unlock_months)
         if plan["start"] < eligible_from:
             raise _bad(
                 422,
-                "لا يحق للموظف طلب إجازة إدارية قبل إتمام 3 أشهر من تاريخ المباشرة "
-                f"في الدولة، ويبدأ استحقاقه بتاريخ {eligible_from.isoformat()}",
+                f"لا يحق للموظف طلب إجازة إدارية قبل إتمام {pol.accrual_unlock_months} أشهر "
+                f"من تاريخ المباشرة في الدولة، ويبدأ استحقاقه بتاريخ {eligible_from.isoformat()}",
             )
 
     tz = local_tz()
@@ -306,7 +313,7 @@ async def create_request(db: AsyncSession, user: User, data: LeaveRequestCreate)
 
     # الإدارية: لا أكثر من N أيام عمل متتالية (مع احتساب الطلبات المجاورة)
     if lt.code == "ADMIN":
-        limit = settings.max_consecutive_admin_days
+        limit = pol.max_consecutive_admin_days
         existing = await db.scalars(
             select(LeaveRequest)
             .join(LeaveType, LeaveType.id == LeaveRequest.leave_type_id)
@@ -346,11 +353,20 @@ async def create_request(db: AsyncSession, user: User, data: LeaveRequestCreate)
         )
         if balance is None:
             raise _bad(409, f"لا يوجد رصيد إجازات لسنة {year}، راجع الموارد البشرية")
-        available = balance.entitled_minutes - balance.used_minutes - balance.reserved_minutes
+
+        # التحقق من الرصيد التراكمي المتاح حتى اليوم فقط (ممنوع السحب من الأشهر المستقبلية)
+        snap = await compute_available_snapshot(db, balance, employee, as_of=now_local.date())
+        available = snap["remaining_minutes"]
         if minutes > available:
+            if pol.accrual_mode == "MONTHLY_CUMULATIVE" and not pol.allow_advance_borrowing:
+                raise _bad(
+                    409,
+                    f"رصيدك التراكمي المتاح حتى اليوم غير كافٍ: المطلوب {minutes} دقيقة "
+                    f"والمتاح حالياً {max(0, available)} دقيقة (لا يُسمح بالسحب من الأشهر القادمة)",
+                )
             raise _bad(
                 409,
-                f"رصيدك غير كافٍ: المطلوب {minutes} دقيقة والمتاح {available} دقيقة",
+                f"رصيدك غير كافٍ: المطلوب {minutes} دقيقة والمتاح {max(0, available)} دقيقة",
             )
 
     deadline = (

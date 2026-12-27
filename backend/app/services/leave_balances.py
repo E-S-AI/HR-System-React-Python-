@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models import (
     Employee,
     LeaveBalance,
+    LeavePolicySetting,
     LeaveTransaction,
     LeaveType,
     ServiceLeaveTier,
@@ -15,15 +16,26 @@ from app.models import (
 )
 from app.schemas.leave_balance import BalanceRead
 from app.services.leave_calc import (
+    accrued_days_as_of,
     completed_years,
     entitlement_days,
     pick_tier,
     service_years_decimal,
 )
+from app.services.leave_rules import add_months
 from app.services.scope import get_scope
 from app.services.work_schedules import schedule_on
 
 BATCH = 500
+
+
+async def get_or_create_policy(db: AsyncSession) -> LeavePolicySetting:
+    pol = await db.get(LeavePolicySetting, 1)
+    if pol is None:
+        pol = LeavePolicySetting(id=1)
+        db.add(pol)
+        await db.flush()
+    return pol
 
 
 async def visible_employee(db: AsyncSession, actor: User, employee_id: int) -> Employee:
@@ -56,8 +68,94 @@ async def _tiers(db: AsyncSession, type_id: int) -> list[ServiceLeaveTier]:
     return tiers
 
 
-def to_read(b: LeaveBalance, t: LeaveType) -> BalanceRead:
-    remaining = b.entitled_minutes - b.used_minutes - b.reserved_minutes
+async def compute_available_snapshot(
+    db: AsyncSession,
+    balance: LeaveBalance,
+    employee: Employee | None,
+    as_of: date | None = None,
+) -> dict:
+    """يحسب الرصيد المتراكم والمتاح للسحب حتى تاريخ as_of وفق سياسة الإجازات المعتمدة."""
+    mpd = balance.minutes_per_day or 480
+    pol = await get_or_create_policy(db)
+
+    if employee is None:
+        remaining = balance.entitled_minutes - balance.used_minutes - balance.reserved_minutes
+        return {
+            "accrued_minutes": balance.entitled_minutes,
+            "accrued_days": round(balance.entitled_minutes / mpd, 2),
+            "monthly_accrual_minutes": int(round(balance.entitled_minutes / 12)),
+            "remaining_minutes": remaining,
+            "remaining_days": round(remaining / mpd, 2),
+            "accrual_mode": pol.accrual_mode,
+            "is_unlocked": True,
+            "unlock_date": None,
+        }
+
+    today = as_of or date.today()
+    ref = date(balance.year, 1, 1)
+    tiers = await _tiers(db, balance.leave_type_id)
+    tier = pick_tier(tiers, completed_years(employee.state_start_date, ref))
+    base_days = tier.entitled_days if tier else 15
+    monthly_min = int(round((base_days / 12) * mpd))
+
+    hr_adj = (
+        await db.scalar(
+            select(func.coalesce(func.sum(LeaveTransaction.delta_minutes), 0)).where(
+                LeaveTransaction.balance_id == balance.id,
+                LeaveTransaction.transaction_type == "HR_ADJUSTMENT",
+            )
+        )
+        or 0
+    )
+
+    wait_months = pol.accrual_unlock_months
+    if employee.permanent_or_contract == "متعاقد":
+        wait_months = max(wait_months, pol.contract_wait_months)
+    unlock_dt = add_months(employee.state_start_date, wait_months) if wait_months > 0 else employee.state_start_date
+    is_unlocked = today >= unlock_dt
+
+    if pol.accrual_mode == "ANNUAL_UPFRONT" or pol.allow_advance_borrowing:
+        accrued_min = balance.entitled_minutes
+    else:
+        days_earned = accrued_days_as_of(
+            employee.state_start_date,
+            balance.year,
+            base_days,
+            today,
+            employee.termination_date,
+        )
+        accrued_min = max(0, int(round(days_earned * mpd)) + hr_adj)
+        # لا يتجاوز المتراكم سقف الاستحقاق السنوي + تسويات HR الموجبة
+        max_cap = max(balance.entitled_minutes, balance.entitled_minutes + max(0, hr_adj))
+        accrued_min = min(accrued_min, max_cap)
+
+    remaining_min = accrued_min - balance.used_minutes - balance.reserved_minutes
+    return {
+        "accrued_minutes": accrued_min,
+        "accrued_days": round(accrued_min / mpd, 2),
+        "monthly_accrual_minutes": monthly_min,
+        "remaining_minutes": remaining_min,
+        "remaining_days": round(remaining_min / mpd, 2),
+        "accrual_mode": pol.accrual_mode,
+        "is_unlocked": is_unlocked,
+        "unlock_date": None if is_unlocked else unlock_dt,
+    }
+
+
+def to_read(b: LeaveBalance, t: LeaveType, snap: dict | None = None) -> BalanceRead:
+    mpd = b.minutes_per_day or 480
+    if snap is None:
+        remaining = b.entitled_minutes - b.used_minutes - b.reserved_minutes
+        snap = {
+            "accrued_minutes": b.entitled_minutes,
+            "accrued_days": round(b.entitled_minutes / mpd, 2),
+            "monthly_accrual_minutes": int(round(b.entitled_minutes / 12)),
+            "remaining_minutes": remaining,
+            "remaining_days": round(remaining / mpd, 2),
+            "accrual_mode": "MONTHLY_CUMULATIVE",
+            "is_unlocked": True,
+            "unlock_date": None,
+        }
     return BalanceRead(
         id=b.id,
         employee_id=b.employee_id,
@@ -67,10 +165,16 @@ def to_read(b: LeaveBalance, t: LeaveType) -> BalanceRead:
         service_years_snapshot=float(b.service_years_snapshot),
         minutes_per_day=b.minutes_per_day,
         entitled_minutes=b.entitled_minutes,
+        accrued_minutes=snap["accrued_minutes"],
+        accrued_days=snap["accrued_days"],
+        monthly_accrual_minutes=snap["monthly_accrual_minutes"],
         used_minutes=b.used_minutes,
         reserved_minutes=b.reserved_minutes,
-        remaining_minutes=remaining,
-        remaining_days=round(remaining / b.minutes_per_day, 2),
+        remaining_minutes=snap["remaining_minutes"],
+        remaining_days=snap["remaining_days"],
+        accrual_mode=snap["accrual_mode"],
+        is_unlocked=snap["is_unlocked"],
+        unlock_date=snap["unlock_date"],
     )
 
 
@@ -83,7 +187,14 @@ async def list_balances(db: AsyncSession, employee_id: int, year: int) -> list[B
             .order_by(LeaveType.id)
         )
     ).all()
-    return [to_read(b, t) for b, t in rows]
+    if not rows:
+        return []
+    employee = await db.get(Employee, employee_id)
+    out: list[BalanceRead] = []
+    for b, t in rows:
+        snap = await compute_available_snapshot(db, b, employee)
+        out.append(to_read(b, t, snap))
+    return out
 
 
 async def balance_with_employee(db: AsyncSession, actor: User, balance_id: int) -> LeaveBalance:
@@ -103,6 +214,18 @@ async def list_transactions(db: AsyncSession, balance_id: int) -> list[LeaveTran
     return list(rows.all())
 
 
+async def _schedule_for_grant_year(db: AsyncSession, year: int):
+    today = date.today()
+    # للسنة الحالية نأخذ جدول الدوام الساري اليوم (مثلاً دوام 8 ساعات) ثم نرجع لـ 1 يناير كاحتياط
+    if year == today.year:
+        sch = await schedule_on(db, today)
+        if sch is not None:
+            return sch
+    return (await schedule_on(db, date(year, 1, 1))) or (
+        await schedule_on(db, date(year, 12, 31))
+    )
+
+
 # ------------------------------------------------------------------ المنح السنوي
 async def grant_year(
     db: AsyncSession, year: int, employee_id: int | None, actor_id: int | None
@@ -110,15 +233,15 @@ async def grant_year(
     admin = await _admin_type(db)
     tiers = await _tiers(db, admin.id)
     ref = date(year, 1, 1)
-    schedule = await schedule_on(db, ref)
+    schedule = await _schedule_for_grant_year(db, year)
     if schedule is None:
         raise HTTPException(
-            status_code=409, detail=f"لا يوجد جدول دوام ساري في 1 يناير {year}"
+            status_code=409, detail=f"لا يوجد جدول دوام ساري لسنة {year}"
         )
     mpd = schedule.workday_minutes
 
     pending = (
-        select(Employee.id, Employee.state_start_date)
+        select(Employee.id, Employee.state_start_date, Employee.termination_date)
         .where(
             Employee.state_start_date <= date(year, 12, 31),
             or_(Employee.termination_date.is_(None), Employee.termination_date >= ref),
@@ -140,11 +263,11 @@ async def grant_year(
         if not rows:
             break
         values = []
-        for emp_id, start in rows:
+        for emp_id, start, term_date in rows:
             tier = pick_tier(tiers, completed_years(start, ref))
             if tier is None:
                 raise HTTPException(status_code=409, detail="شرائح الخدمة لا تغطي كل المدد")
-            days = entitlement_days(start, year, tier.entitled_days)
+            days = entitlement_days(start, year, tier.entitled_days, term_date)
             values.append(
                 {
                     "employee_id": emp_id,
@@ -173,7 +296,7 @@ async def grant_year(
                         "balance_id": bid,
                         "transaction_type": "ANNUAL_GRANT",
                         "delta_minutes": minutes,
-                        "notes": f"منح سنوي {year}",
+                        "notes": f"منح سنوي {year} ({mpd} دقيقة/يوم)",
                         "created_by_user_id": actor_id,
                     }
                     for bid, minutes in inserted
@@ -216,7 +339,22 @@ async def recalculate(
     tier = pick_tier(tiers, completed_years(employee.state_start_date, ref))
     if tier is None:
         raise HTTPException(status_code=409, detail="شرائح الخدمة لا تغطي هذه المدة")
-    expected = int(round(entitlement_days(employee.state_start_date, year, tier.entitled_days) * balance.minutes_per_day))
+
+    schedule = await _schedule_for_grant_year(db, year)
+    if schedule is not None and schedule.workday_minutes != balance.minutes_per_day:
+        balance.minutes_per_day = schedule.workday_minutes
+
+    expected = int(
+        round(
+            entitlement_days(
+                employee.state_start_date,
+                year,
+                tier.entitled_days,
+                employee.termination_date,
+            )
+            * balance.minutes_per_day
+        )
+    )
     granted = await db.scalar(
         select(func.coalesce(func.sum(LeaveTransaction.delta_minutes), 0)).where(
             LeaveTransaction.balance_id == balance.id,
@@ -236,14 +374,15 @@ async def recalculate(
                 balance_id=balance.id,
                 transaction_type="ANNUAL_GRANT",
                 delta_minutes=diff,
-                notes="إعادة احتساب الشريحة بعد تعديل تاريخ بدء العمل بالدولة",
+                notes="إعادة احتساب الشريحة ودقائق الدوام",
                 created_by_user_id=actor.id,
             )
         )
         balance.entitled_minutes += diff
     await db.commit()
     await db.refresh(balance)
-    return to_read(balance, admin)
+    snap = await compute_available_snapshot(db, balance, employee)
+    return to_read(balance, admin, snap)
 
 
 async def adjust(
@@ -256,7 +395,7 @@ async def adjust(
 ) -> BalanceRead:
     if delta_minutes == 0:
         raise HTTPException(status_code=422, detail="قيمة التسوية يجب ألا تكون صفراً")
-    await visible_employee(db, actor, employee_id)
+    employee = await visible_employee(db, actor, employee_id)
     admin = await _admin_type(db)
     balance = await _locked_balance(db, employee_id, admin.id, year)
     if balance.entitled_minutes + delta_minutes < 0:
@@ -274,7 +413,10 @@ async def adjust(
     balance.entitled_minutes += delta_minutes
     await db.commit()
     await db.refresh(balance)
-    return to_read(balance, admin)
+    snap = await compute_available_snapshot(db, balance, employee)
+    return to_read(balance, admin, snap)
+
+
 async def recalc_balances_from_year(
     db: AsyncSession, employee: Employee, actor_id: int | None, from_year: int
 ) -> int:
@@ -299,7 +441,17 @@ async def recalc_balances_from_year(
         tier = pick_tier(tiers, completed_years(employee.state_start_date, ref))
         if tier is None:
             raise HTTPException(status_code=409, detail="شرائح الخدمة لا تغطي هذه المدة")
-        expected = int(round(entitlement_days(employee.state_start_date, b.year, tier.entitled_days) * b.minutes_per_day))
+        expected = int(
+            round(
+                entitlement_days(
+                    employee.state_start_date,
+                    b.year,
+                    tier.entitled_days,
+                    employee.termination_date,
+                )
+                * b.minutes_per_day
+            )
+        )
         granted = await db.scalar(
             select(func.coalesce(func.sum(LeaveTransaction.delta_minutes), 0)).where(
                 LeaveTransaction.balance_id == b.id,
@@ -326,3 +478,79 @@ async def recalc_balances_from_year(
             b.entitled_minutes += diff
             changed += 1
     return changed
+
+
+async def recalc_year_all_employees(
+    db: AsyncSession, year: int, actor_id: int | None
+) -> int:
+    """مزامنة أرصدة سنة كاملة لجميع الموظفين بعد تعديل ساعات الدوام (مثل 480 د) أو تعديل الشرائح."""
+    admin = await _admin_type(db)
+    tiers = await _tiers(db, admin.id)
+    schedule = await _schedule_for_grant_year(db, year)
+    if schedule is None:
+        raise HTTPException(status_code=409, detail=f"لا يوجد جدول دوام ساري لسنة {year}")
+    new_mpd = schedule.workday_minutes
+    ref = date(year, 1, 1)
+
+    rows = (
+        await db.execute(
+            select(LeaveBalance, Employee)
+            .join(Employee, Employee.id == LeaveBalance.employee_id)
+            .where(
+                LeaveBalance.leave_type_id == admin.id,
+                LeaveBalance.year == year,
+            )
+            .with_for_update(of=LeaveBalance)
+        )
+    ).all()
+
+    updated = 0
+    for b, emp in rows:
+        tier = pick_tier(tiers, completed_years(emp.state_start_date, ref))
+        if tier is None:
+            continue
+        changed_this = False
+        if b.minutes_per_day != new_mpd:
+            b.minutes_per_day = new_mpd
+            changed_this = True
+
+        expected = int(
+            round(
+                entitlement_days(
+                    emp.state_start_date,
+                    year,
+                    tier.entitled_days,
+                    emp.termination_date,
+                )
+                * new_mpd
+            )
+        )
+        granted = (
+            await db.scalar(
+                select(func.coalesce(func.sum(LeaveTransaction.delta_minutes), 0)).where(
+                    LeaveTransaction.balance_id == b.id,
+                    LeaveTransaction.transaction_type == "ANNUAL_GRANT",
+                )
+            )
+            or 0
+        )
+        diff = expected - granted
+        b.service_years_snapshot = service_years_decimal(emp.state_start_date, ref)
+        if diff != 0 and b.entitled_minutes + diff >= 0:
+            db.add(
+                LeaveTransaction(
+                    balance_id=b.id,
+                    transaction_type="ANNUAL_GRANT",
+                    delta_minutes=diff,
+                    notes=f"تحديث الأرصدة وفق القرار الجديد ({new_mpd} دقيقة/يوم)",
+                    created_by_user_id=actor_id,
+                )
+            )
+            b.entitled_minutes += diff
+            changed_this = True
+
+        if changed_this:
+            updated += 1
+
+    await db.commit()
+    return updated

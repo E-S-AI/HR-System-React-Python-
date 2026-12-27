@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -15,10 +15,16 @@ class BalanceRead(BaseModel):
     service_years_snapshot: float
     minutes_per_day: int
     entitled_minutes: int
+    accrued_minutes: int = 0
+    accrued_days: float = 0.0
+    monthly_accrual_minutes: int = 0
     used_minutes: int
     reserved_minutes: int
     remaining_minutes: int
     remaining_days: float
+    accrual_mode: str = "MONTHLY_CUMULATIVE"
+    is_unlocked: bool = True
+    unlock_date: date | None = None
 
 
 class TransactionRead(BaseModel):

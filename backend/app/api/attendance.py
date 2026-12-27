@@ -7,7 +7,7 @@ from fastapi.responses import Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import require_roles
+from app.api.deps import get_current_user, require_roles
 from app.core.database import get_db
 from app.models import User
 from app.models.attendance import AttendanceSyncLog
@@ -28,6 +28,114 @@ router = APIRouter(prefix="/attendance", tags=["attendance"])
 
 hr_or_admin = require_roles("CENTRAL_ADMIN", "CENTRAL_HR", "DIRECTORATE_HR")
 admin_only = require_roles("CENTRAL_ADMIN", "CENTRAL_HR")
+
+
+# ---------------------------------------------------------------------------
+# EMPLOYEE SELF-SERVICE ATTENDANCE (تقرير البصمة الشخصي للموظف من الـ API)
+# ---------------------------------------------------------------------------
+
+@router.get("/me")
+async def my_attendance(
+    date_from: date | None = Query(default=None),
+    date_to: date | None = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    if user.employee_id is None:
+        raise HTTPException(status_code=404, detail="حسابك غير مرتبط بسجل موظف")
+
+    today = date.today()
+    d_from = date_from or today.replace(day=1)
+    d_to = date_to or today
+    if d_from > d_to:
+        raise HTTPException(status_code=422, detail="تاريخ البداية يجب أن يسبق تاريخ النهاية")
+
+    records = await svc.list_records(
+        db,
+        date_from=d_from,
+        date_to=d_to,
+        employee_id=user.employee_id,
+        limit=100,
+        offset=0,
+    )
+
+    last_sync = await db.scalar(
+        select(AttendanceSyncLog.finished_at)
+        .where(AttendanceSyncLog.sync_source == "PLATFORM_API")
+        .order_by(AttendanceSyncLog.id.desc())
+        .limit(1)
+    )
+
+    present = absent = late_cnt = early_cnt = missing_cnt = leave_cnt = mission_cnt = 0
+    total_late = total_early = 0
+    for r in records:
+        st = r.final_system_status or ""
+        if st in ("PRESENT", "LATE", "EARLY_LEAVE", "LATE_AND_EARLY"):
+            present += 1
+        elif st == "ABSENT":
+            absent += 1
+        elif st == "MISSING_PUNCH":
+            missing_cnt += 1
+        elif st == "ON_LEAVE":
+            leave_cnt += 1
+        elif st == "ON_MISSION":
+            mission_cnt += 1
+        if r.late_minutes > 0:
+            late_cnt += 1
+            total_late += r.late_minutes
+        if r.early_leave_minutes > 0:
+            early_cnt += 1
+            total_early += r.early_leave_minutes
+
+    return {
+        "date_from": d_from.isoformat(),
+        "date_to": d_to.isoformat(),
+        "last_api_sync_at": last_sync,
+        "summary": {
+            "total_records": len(records),
+            "present_days": present,
+            "absent_days": absent,
+            "late_count": late_cnt,
+            "total_late_minutes": total_late,
+            "early_leave_count": early_cnt,
+            "total_early_leave_minutes": total_early,
+            "missing_punch_count": missing_cnt,
+            "on_leave_days": leave_cnt,
+            "on_mission_days": mission_cnt,
+        },
+        "records": [AttendanceRecordRead.model_validate(r) for r in records],
+    }
+
+
+@router.get("/me/report.xlsx")
+async def my_attendance_report_xlsx(
+    date_from: date | None = Query(default=None),
+    date_to: date | None = Query(default=None),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    if user.employee_id is None:
+        raise HTTPException(status_code=404, detail="حسابك غير مرتبط بسجل موظف")
+
+    today = date.today()
+    d_from = date_from or today.replace(day=1)
+    d_to = date_to or today
+    if d_from > d_to:
+        raise HTTPException(status_code=422, detail="تاريخ البداية يجب أن يسبق تاريخ النهاية")
+
+    content = await svc.build_attendance_report(
+        db,
+        date_from=d_from,
+        date_to=d_to,
+        employee_id=user.employee_id,
+    )
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={
+            "Content-Disposition": f"attachment; filename=my_attendance_{d_from}_{d_to}.xlsx"
+        },
+    )
 
 
 # ---------------------------------------------------------------------------

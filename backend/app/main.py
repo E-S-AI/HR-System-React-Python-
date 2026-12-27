@@ -22,6 +22,8 @@ from app.api.employee_files import router as employee_files_router
 from app.core.errors import register_exception_handlers
 from app.api.audit_logs import router as audit_logs_router
 from app.core.scheduler import scheduler_lifespan
+from app.api.leave_policy import router as leave_policy_router
+from app.api.documents import router as documents_router
 
 app = FastAPI(
     title="نظام الموارد البشرية المركزي",
@@ -63,6 +65,8 @@ app.include_router(public_holidays_router)
 app.include_router(dashboard_router)
 app.include_router(attendance_router)
 app.include_router(audit_logs_router)
+app.include_router(leave_policy_router)
+app.include_router(documents_router)
 
 
 

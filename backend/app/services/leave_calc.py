@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
 from app.models import ServiceLeaveTier
@@ -28,17 +28,47 @@ def pick_tier(tiers: list[ServiceLeaveTier], years: int) -> ServiceLeaveTier | N
     return None
 
 
-def entitlement_days(
-    start: date, year: int, base_days: int
-) -> Decimal:
-    """استحقاق الأيام لسنة Y مع المبدأ النسبي للسنة الأولى.
+def accrued_months_in_year(
+    start: date,
+    year: int,
+    as_of: date,
+    termination_date: date | None = None,
+) -> int:
+    """عدد الأشهر المكتملة المستحقة داخل السنة Y حتى تاريخ as_of (أو تاريخ إنهاء الخدمة)."""
+    year_start = date(year, 1, 1)
+    year_end = date(year, 12, 31)
+    eff_start = max(start, year_start)
+    eff_end = min(as_of, year_end)
+    if termination_date is not None:
+        eff_end = min(eff_end, termination_date)
+    if eff_end < eff_start:
+        return 0
+    # إضافة يوم واحد لـ eff_end تجعل إتمام آخر يوم بالشهر (مثل 31/03 أو 31/12) يُحسب شهراً كاملاً
+    return min(months_between(eff_start, eff_end + timedelta(days=1)), 12)
 
-    إذا بدأ العمل بالدولة في نفس سنة المنح، يُحتسب التناسب بالأشهر المتبقية
-    حتى ديسمبر من سنة Y: 1 يونيو يعطي 6/12 من الاستحقاق السنوي = 7.5 يوم من 15.
-    """
-    if start.year != year:
-        return Decimal(base_days)
-    months = 12 - start.month  # يونيو(6) -> 6، يناير(1) -> 11
+
+def entitlement_days(
+    start: date,
+    year: int,
+    base_days: int,
+    termination_date: date | None = None,
+) -> Decimal:
+    """الاستحقاق السنوي الأقصى لسنة Y (مع التناسب الدقيق لأشهر الخدمة خلال السنة الأولى)."""
+    months = accrued_months_in_year(start, year, date(year, 12, 31), termination_date)
     if months <= 0:
-        months = 1  # ديسمبر: يُحتسب شهر واحد على الأقل
+        return Decimal("0.00")
+    return (Decimal(base_days) * Decimal(months) / Decimal(12)).quantize(Decimal("0.01"))
+
+
+def accrued_days_as_of(
+    start: date,
+    year: int,
+    base_days: int,
+    as_of: date,
+    termination_date: date | None = None,
+) -> Decimal:
+    """الأيام المتراكمة الفعلية حتى تاريخ as_of (لا تتجاوز الاستحقاق السنوي ولا تسحب من المستقبل)."""
+    months = accrued_months_in_year(start, year, as_of, termination_date)
+    if months <= 0:
+        return Decimal("0.00")
     return (Decimal(base_days) * Decimal(months) / Decimal(12)).quantize(Decimal("0.01"))
