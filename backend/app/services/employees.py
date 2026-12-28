@@ -423,7 +423,8 @@ async def patch_employee(
                         change_reason="تعطيل الحساب بسبب تحديد تاريخ إنهاء الخدمة",
                     )
                 )
-                terminated_now = (
+
+        terminated_now = (
             "termination_date" in changes and changes["termination_date"][1] is not None
         )
         moved_org_or_gov = ("org_unit_id" in changes) or ("governorate_code" in changes)

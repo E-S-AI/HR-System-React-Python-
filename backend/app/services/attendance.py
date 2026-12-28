@@ -1220,7 +1220,7 @@ async def build_violations_report(
                 .where(
                     LeaveRequest.employee_id.in_(emp_ids),
                     LeaveRequest.status.in_(
-                        ("APPROVED", "AWAITING_PAPER", "PENDING_HR_APPROVAL")
+                        ("APPROVED", "AWAITING_PAPER", "PENDING_MANAGER_APPROVAL", "PENDING_HR_APPROVAL")
                     ),
                     LeaveRequest.start_date <= date_to,
                     LeaveRequest.end_date >= date_from,
@@ -1493,7 +1493,7 @@ async def no_punch_72h(
                 .where(
                     LeaveRequest.employee_id.in_(chunk),
                     LeaveRequest.status.in_(
-                        ("APPROVED", "AWAITING_PAPER", "PENDING_HR_APPROVAL")
+                        ("APPROVED", "AWAITING_PAPER", "PENDING_MANAGER_APPROVAL", "PENDING_HR_APPROVAL")
                     ),
                     LeaveRequest.end_date >= window_date,
                 )

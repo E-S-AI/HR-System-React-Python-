@@ -19,6 +19,7 @@ const FALLBACK_ROLE_LABELS: Record<string, string> = {
   CENTRAL_ADMIN: 'مسؤول النظام المركزي',
   CENTRAL_HR: 'الموارد البشرية المركزية',
   DIRECTORATE_HR: 'موارد بشرية فرعية (مديرية)',
+  MANAGER: 'مدير وحدة / موافق مباشر',
   EMPLOYEE: 'موظف',
 };
 

@@ -9,8 +9,7 @@ from app.models import LeaveRequest, LeaveType, PublicHoliday, User
 from app.schemas.holiday import HolidayCreate
 from app.services.leave_rules import iter_days
 
-ACTIVE = ("AWAITING_PAPER", "PENDING_HR_APPROVAL", "APPROVED")
-
+ACTIVE = ("AWAITING_PAPER", "PENDING_MANAGER_APPROVAL", "PENDING_HR_APPROVAL", "APPROVED")
 
 async def load_holidays(db: AsyncSession, start: date, end: date) -> frozenset[date]:
     rows = await db.scalars(

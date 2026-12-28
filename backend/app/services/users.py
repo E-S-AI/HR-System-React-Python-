@@ -224,7 +224,7 @@ async def set_active(
         raise HTTPException(status_code=400, detail="لا يمكنك تعطيل حسابك بنفسك")
     target = await get_manageable_user(db, actor, user_id)
     target.is_active = active
-    target.is_active = active
+    
     await db.flush()
     if not active and target.employee_id is not None:
         from app.services.manager_routing import reconcile_pending_manager_requests

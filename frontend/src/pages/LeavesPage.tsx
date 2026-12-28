@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Calendar,
   UserRound,
@@ -7,12 +7,14 @@ import {
   CalendarClock,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { fetchTeamLeaveRequests } from '../services/leaves';
 import { MyLeavesTab } from '../components/leaves/MyLeavesTab';
+import { ManagerRequestsTab } from '../components/leaves/ManagerRequestsTab';
 import { HrRequestsTab } from '../components/leaves/HrRequestsTab';
 import { BalancesTab } from '../components/leaves/BalancesTab';
 import { LeaveFormsTab } from '../components/leaves/LeaveFormsTab';
 
-type TabKey = 'myLeaves' | 'hrRequests' | 'balances' | 'forms';
+type TabKey = 'myLeaves' | 'teamRequests' | 'hrRequests' | 'balances' | 'forms';
 
 function formatDateDisplay(iso?: string | null): string {
   if (!iso) return '—';
@@ -25,16 +27,29 @@ export function LeavesPage() {
   const isEmployee = user?.employee_id !== null && user?.employee_id !== undefined;
   const isHR = hasRole('CENTRAL_ADMIN', 'CENTRAL_HR', 'DIRECTORATE_HR');
   const isCentral = hasRole('CENTRAL_ADMIN', 'CENTRAL_HR');
-  // النماذج الورقية تظهر للإدارة المركزية وللموظف العادي فقط (مخفية عن HR الفرعيات)
-  const canSeeForms = isCentral || !isHR;
+  const isManager = isEmployee && hasRole('MANAGER');
+  const canSeeForms = isCentral;
 
-  // Default tab: if employee → myLeaves; if HR → hrRequests
   const [activeTab, setActiveTab] = useState<TabKey>(
     isEmployee ? 'myLeaves' : isHR ? 'hrRequests' : 'forms'
   );
+  const [teamPendingCount, setTeamPendingCount] = useState<number>(0);
 
-  const tabs: Array<{ key: TabKey; label: string; visible: boolean }> = [
+  useEffect(() => {
+    if (!isManager) return;
+    fetchTeamLeaveRequests({ view: 'pending', limit: 100 })
+      .then((list) => setTeamPendingCount(list.length))
+      .catch(() => {});
+  }, [isManager]);
+
+  const tabs: Array<{ key: TabKey; label: string; visible: boolean; badge?: number }> = [
     { key: 'myLeaves', label: 'إجازاتي وأرصدتي', visible: isEmployee },
+    {
+      key: 'teamRequests',
+      label: 'طلبات الفريق',
+      visible: isManager,
+      badge: teamPendingCount,
+    },
     { key: 'hrRequests', label: 'طلبات الموظفين', visible: isHR },
     { key: 'balances', label: 'الأرصدة والحركات', visible: isHR },
     { key: 'forms', label: 'النماذج الورقية', visible: canSeeForms },
@@ -51,7 +66,7 @@ export function LeavesPage() {
         </h1>
       </div>
 
-      {/* بطاقة المعلومات الوظيفية المختصرة للموظف */}
+      {/* بطاقة المعلومات الوظيفية المختصرة للموظف / المدير */}
       {isEmployee && user && (
         <div className="bg-white rounded-2xl border-2 border-[#BBA168]/60 shadow-xs overflow-hidden">
           <div className="bg-gradient-to-l from-[#0B2E25] to-[#114235] px-5 py-2.5 flex items-center justify-between text-[#CEB682]">
@@ -123,28 +138,36 @@ export function LeavesPage() {
         </div>
       )}
 
-      {/* Tabs */}
+      {/* التبويبات */}
       <div className="flex flex-wrap gap-2 border-b-2 border-[#BBA168]/30 pb-2">
         {visibleTabs.map((tab) => (
           <button
             key={tab.key}
             type="button"
             onClick={() => setActiveTab(tab.key)}
-            className={`px-5 py-2.5 rounded-t-xl text-xs font-bold transition-colors cursor-pointer ${
+            className={`inline-flex items-center gap-2 px-5 py-2.5 rounded-t-xl text-xs font-bold transition-colors cursor-pointer ${
               activeTab === tab.key
                 ? 'bg-[#0B2E25] text-[#CEB682] border-2 border-b-0 border-[#BBA168]'
                 : 'bg-[#FAF7F0] text-[#0B2E25] hover:bg-[#F4EFE2] border-2 border-transparent'
             }`}
           >
-            {tab.label}
+            <span>{tab.label}</span>
+            {tab.badge !== undefined && tab.badge > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full bg-red-600 text-white text-[10px] font-extrabold leading-none">
+                {tab.badge}
+              </span>
+            )}
           </button>
         ))}
       </div>
 
-      {/* Tab Content */}
+      {/* محتوى التبويب النشط */}
       <div className="bg-[#F8F7F3] rounded-2xl p-5 min-h-[400px]">
         {activeTab === 'myLeaves' && isEmployee && user?.employee_id && (
           <MyLeavesTab employeeId={user.employee_id} />
+        )}
+        {activeTab === 'teamRequests' && isManager && (
+          <ManagerRequestsTab onPendingCountChange={setTeamPendingCount} />
         )}
         {activeTab === 'hrRequests' && isHR && <HrRequestsTab />}
         {activeTab === 'balances' && isHR && <BalancesTab />}

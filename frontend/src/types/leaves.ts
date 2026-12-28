@@ -54,6 +54,11 @@ export interface LeaveRequestRead {
   paper_uploaded: boolean;
   attachment_uploaded_at: string | null;
   attachment_deadline_at: string | null;
+  org_unit_name?: string | null;
+  manager_reviewer_id?: number | null;
+  manager_reviewer_name?: string | null;
+  manager_action_at?: string | null;
+  manager_notes?: string | null;
   hr_reviewer_id: number | null;
   hr_action_at: string | null;
   hr_notes: string | null;
@@ -64,6 +69,12 @@ export interface LeaveRequestRead {
 export interface ApproveRequest {
   notes?: string | null;
   decision_number?: string | null;
+}
+
+export type TeamLeaveView = 'pending' | 'approved' | 'rejected' | 'all';
+
+export interface ManagerApproveRequest {
+  notes?: string | null;
 }
 
 export interface RejectRequest {

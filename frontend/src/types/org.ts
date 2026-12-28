@@ -5,6 +5,8 @@ export interface OrgUnit {
   level_number: number;
   governorate_code: string | null;
   parent_id: number | null;
+  manager_employee_id?: number | null;
+  manager_employee_name?: string | null;
   is_active: boolean;
 }
 
@@ -72,4 +74,13 @@ export interface LeaveType {
 export interface LookupLabelItem {
   code: string;
   label_ar: string;
+}
+
+export interface OrgUnitManagerResult {
+  unit: OrgUnit;
+  escalated_requests: number;
+  warning: string | null;
+  needs_2fa_enrollment: boolean;
+  reverted_to_employee_pin: string | null;
+  reverted_user_phone: string | null;
 }

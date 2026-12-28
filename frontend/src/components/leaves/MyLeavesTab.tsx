@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   Calendar,
   Clock,
@@ -63,8 +63,6 @@ export function MyLeavesTab({ employeeId }: MyLeavesTabProps) {
   const [startTime, setStartTime] = useState('');
   const [endTime, setEndTime] = useState('');
   const [reason, setReason] = useState('');
-  const [submitPaperFile, setSubmitPaperFile] = useState<File | null>(null);
-  const submitPaperRef = useRef<HTMLInputElement>(null);
 
   const [submitting, setSubmitting] = useState(false);
 
@@ -114,8 +112,6 @@ export function MyLeavesTab({ employeeId }: MyLeavesTabProps) {
     setStartTime('');
     setEndTime('');
     setReason('');
-    setSubmitPaperFile(null);
-    if (submitPaperRef.current) submitPaperRef.current.value = '';
     setErrorMsg(null);
     setSuccessMsg(null);
   };
@@ -135,28 +131,17 @@ export function MyLeavesTab({ employeeId }: MyLeavesTabProps) {
         reason: reason.trim() || null,
       });
 
-      let uploadWarning: string | null = null;
-      if (submitPaperFile) {
-        try {
-          await uploadLeaveRequestPaper(created.id, submitPaperFile);
-        } catch (uploadErr) {
-          uploadWarning = await extractBlobError(uploadErr);
-        }
-      }
-
       setShowSubmitModal(false);
-      setSubmitPaperFile(null);
-      if (submitPaperRef.current) submitPaperRef.current.value = '';
       await loadData();
 
-      if (uploadWarning) {
-        setErrorMsg(
-          `تم تسجيل الطلب (#${created.id})، ولكن تعذر رفع المرفق مباشرة: ${uploadWarning}. يمكنك رفعه من الجدول.`
+      if (created.status === 'PENDING_MANAGER_APPROVAL') {
+        setSuccessMsg(
+          `تم إرسال الطلب (#${created.id}) بنجاح وهو الآن بانتظار موافقة المدير المباشر.`
         );
-      } else if (submitPaperFile) {
-        setSuccessMsg(`تم إرسال الطلب (#${created.id}) ورفع الورقة الموقّعة بنجاح.`);
       } else {
-        setSuccessMsg(`تم إرسال الطلب (#${created.id}) بنجاح. يرجى رفع الورقة الموقّعة خلال 72 ساعة.`);
+        setSuccessMsg(
+          `تم إرسال الطلب (#${created.id}) بنجاح وأُحيل مباشرة إلى الموارد البشرية للاعتماد.`
+        );
       }
     } catch (err) {
       setErrorMsg(extractErrorMessage(err).summary);
@@ -325,7 +310,7 @@ export function MyLeavesTab({ employeeId }: MyLeavesTabProps) {
                   <th className="p-2.5 text-right">التاريخ</th>
                   <th className="p-2.5 text-right">المدة</th>
                   <th className="p-2.5 text-right">الحالة</th>
-                  <th className="p-2.5 text-right">الورقة (72 ساعة)</th>
+                  <th className="p-2.5 text-right">موافقة المدير / المرفق</th>
                   <th className="p-2.5 text-center">الإجراءات</th>
                 </tr>
               </thead>
@@ -334,7 +319,7 @@ export function MyLeavesTab({ employeeId }: MyLeavesTabProps) {
                   const terminal = isTerminalStatus(req.status);
                   const awaitingPaper = isAwaitingPaperStatus(req.status);
                   const canCancel = !terminal;
-                  const canUploadPaper = !terminal && !req.paper_uploaded;
+                  const canUploadPaper = awaitingPaper && !req.paper_uploaded;
                   const paperOverdue =
                     canUploadPaper &&
                     Boolean(req.attachment_deadline_at) &&
@@ -362,7 +347,7 @@ export function MyLeavesTab({ employeeId }: MyLeavesTabProps) {
                                 ? 'bg-red-100 text-red-800'
                                 : req.status.includes('CANCEL')
                                   ? 'bg-slate-100 text-slate-600'
-                                  : awaitingPaper
+                                  : awaitingPaper || req.status === 'PENDING_MANAGER_APPROVAL'
                                     ? 'bg-amber-100 text-amber-900'
                                     : 'bg-blue-100 text-blue-800'
                           }`}
@@ -412,7 +397,25 @@ export function MyLeavesTab({ employeeId }: MyLeavesTabProps) {
                           </button>
                         )}
                         {!canUploadPaper && !req.paper_uploaded && (
-                          <span className="text-slate-400">—</span>
+                          req.manager_reviewer_name ? (
+                            <div className="text-[11px] space-y-0.5">
+                              <div className="font-bold text-[#0B2E25]">
+                                {req.status === 'REJECTED_BY_MANAGER' ? 'رُفض من: ' : 'موافقة: '}
+                                {req.manager_reviewer_name}
+                              </div>
+                              {req.manager_notes && (
+                                <div className="text-slate-500 truncate max-w-[180px]" title={req.manager_notes}>
+                                  {req.manager_notes}
+                                </div>
+                              )}
+                            </div>
+                          ) : req.status === 'PENDING_MANAGER_APPROVAL' ? (
+                            <span className="text-amber-800 font-semibold text-[11px]">
+                              بانتظار المدير المباشر
+                            </span>
+                          ) : (
+                            <span className="text-slate-400">مسار إلكتروني</span>
+                          )
                         )}
                       </td>
                       <td className="p-2.5 text-center">
@@ -482,9 +485,9 @@ export function MyLeavesTab({ employeeId }: MyLeavesTabProps) {
                   </option>
                 ))}
               </select>
-              {selectedLeaveType && selectedLeaveType.enforce_72h_rule && (
-                <p className="text-xs text-amber-700 mt-1">
-                  ⚠ يجب رفع الورقة الموقّعة الآن أو خلال 72 ساعة من تقديم الطلب.
+              {selectedLeaveType && (
+                <p className="text-xs text-[#0B2E25] mt-1 font-semibold">
+                  ✓ يتم إرسال الطلب إلكترونياً إلى مديرك المباشر للموافقة ثم يُحال تلقائياً للموارد البشرية (بدون ورقيات).
                 </p>
               )}
               {selectedLeaveType?.code === 'ADMIN' && (
@@ -521,7 +524,7 @@ export function MyLeavesTab({ employeeId }: MyLeavesTabProps) {
               </div>
             </div>
 
-            {selectedLeaveType?.code === 'HOURLY' && (
+            {(selectedLeaveType?.code === 'HOURLY' || selectedLeaveType?.code === 'MISSION') && (
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-bold mb-1.5 text-[#0B2E25]">
@@ -562,23 +565,7 @@ export function MyLeavesTab({ employeeId }: MyLeavesTabProps) {
               />
             </div>
 
-            <div className="p-3 rounded-xl bg-[#FAF7F0] border border-[#BBA168]/50 space-y-1.5">
-              <label className="block text-xs font-bold text-[#0B2E25]">
-                صورة الإجازة / المهمة الموقّعة (اختياري الآن — PNG / JPG / JPEG / PDF)
-              </label>
-              <input
-                ref={submitPaperRef}
-                type="file"
-                accept="image/png,image/jpeg,application/pdf,.png,.jpg,.jpeg,.pdf"
-                onChange={(e) =>
-                  setSubmitPaperFile(e.target.files ? e.target.files[0] : null)
-                }
-                className="w-full text-xs text-slate-600 file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-[#0B2E25] file:text-[#CEB682] file:text-xs file:font-bold file:cursor-pointer"
-              />
-              <p className="text-[11px] text-slate-500">
-                يمكنك إرفاق الصورة الآن مباشرةً مع الطلب، أو تركها فارغة ورفعها لاحقاً من جدول الطلبات خلال 72 ساعة.
-              </p>
-            </div>
+
 
             <div className="flex items-center gap-2 justify-end">
               <button

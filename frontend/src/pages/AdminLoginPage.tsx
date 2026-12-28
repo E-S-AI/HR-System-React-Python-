@@ -197,7 +197,7 @@ export function AdminLoginPage() {
   return (
     <AuthShell
       variant="staff"
-      badgeText="بوابة الإدارة والموارد البشرية المركزية والفرعية"
+      badgeText="بوابة الإدارة والمدراء والموارد البشرية المركزية والفرعية"
       badgeIcon={<ShieldCheck className="w-3.5 h-3.5" />}
       subtitle={
         view === 'login'

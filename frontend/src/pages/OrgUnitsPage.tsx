@@ -19,6 +19,8 @@ import {
   Building2,
   MapPin,
   Briefcase,
+  UserCheck,
+  ShieldAlert,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { extractErrorMessage } from '../lib/api';
@@ -29,8 +31,10 @@ import {
   fetchGovernorates,
   fetchOrgUnits,
   importOrgUnits,
+  assignOrgUnitManager,
   updateOrgUnit,
 } from '../services/lookups';
+import { fetchEmployees } from '../services/employees';
 import {
   createOrgUnitJobTitle,
   deleteOrgUnitJobTitle,
@@ -39,7 +43,8 @@ import {
   updateOrgUnitJobTitle,
   type OrgUnitJobTitle,
 } from '../services/orgJobTitles';
-import type { Governorate, OrgImportResult, OrgTreeNode, OrgUnit } from '../types/org';
+import type { Governorate, OrgImportResult, OrgTreeNode, OrgUnit, OrgUnitManagerResult } from '../types/org';
+import type { EmployeeRead } from '../types/employee';
 
 const LEVEL_NAMES: Record<number, string> = {
   1: 'المستوى 1 — الإدارة المركزية / الوزارة',
@@ -137,6 +142,16 @@ export function OrgUnitsPage() {
   const [editingJobId, setEditingJobId] = useState<number | null>(null);
   const [editingJobTitle, setEditingJobTitle] = useState('');
   const [editingJobLoc, setEditingJobLoc] = useState('');
+
+  // نافذة تعيين / تغيير مدير الوحدة (مع ربط OTP 2FA تلقائياً)
+  const [mgrModalUnit, setMgrModalUnit] = useState<OrgUnit | null>(null);
+  const [mgrSearch, setMgrSearch] = useState('');
+  const [mgrCandidates, setMgrCandidates] = useState<EmployeeRead[]>([]);
+  const [mgrLoadingEmps, setMgrLoadingEmps] = useState(false);
+  const [mgrSelectedId, setMgrSelectedId] = useState<number | null>(null);
+  const [mgrSaving, setMgrSaving] = useState(false);
+  const [mgrError, setMgrError] = useState<string | null>(null);
+  const [mgrBanner, setMgrBanner] = useState<OrgUnitManagerResult | null>(null);
 
   // استيراد Excel
   const importInputRef = useRef<HTMLInputElement>(null);
@@ -467,6 +482,53 @@ export function OrgUnitsPage() {
   const activeCount = useMemo(() => units.filter((u) => u.is_active).length, [units]);
   const hasFilter = Boolean(search.trim() || govFilter || statusFilter !== 'all');
 
+  useEffect(() => {
+    if (!mgrModalUnit) return;
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setMgrLoadingEmps(true);
+      try {
+        const list = await fetchEmployees({
+          search: mgrSearch.trim() || undefined,
+          limit: 40,
+          sort_by: 'name',
+        });
+        if (!cancelled) setMgrCandidates(list);
+      } catch {
+        if (!cancelled) setMgrCandidates([]);
+      } finally {
+        if (!cancelled) setMgrLoadingEmps(false);
+      }
+    }, 250);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [mgrModalUnit, mgrSearch]);
+
+  const openManagerModal = (unit: OrgUnit) => {
+    setMgrModalUnit(unit);
+    setMgrSelectedId(unit.manager_employee_id ?? null);
+    setMgrSearch('');
+    setMgrError(null);
+  };
+
+  const handleSaveManager = async (targetEmpId: number | null) => {
+    if (!mgrModalUnit) return;
+    setMgrSaving(true);
+    setMgrError(null);
+    try {
+      const res = await assignOrgUnitManager(mgrModalUnit.id, targetEmpId);
+      setMgrBanner(res);
+      setMgrModalUnit(null);
+      await loadData();
+    } catch (err) {
+      setMgrError(extractErrorMessage(err).summary);
+    } finally {
+      setMgrSaving(false);
+    }
+  };
+
   const renderTreeNode = (node: OrgTreeNode, depth = 0) => {
     const hasChildren = node.children.length > 0;
     const isExpanded = hasFilter || expandedIds.has(node.id);
@@ -533,6 +595,13 @@ export function OrgUnitsPage() {
               </span>
             )}
 
+            {node.manager_employee_name && (
+              <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 shrink-0">
+                <UserCheck className="w-3 h-3" />
+                <span>المدير: {node.manager_employee_name}</span>
+              </span>
+            )}
+
             {hasChildren && (
               <span className="text-[11px] text-slate-400 font-semibold shrink-0">
                 ({node.children.length})
@@ -559,6 +628,17 @@ export function OrgUnitsPage() {
 
             {isAdmin && (
               <>
+                <button
+                  type="button"
+                  onClick={() => openManagerModal(node)}
+                  title="تعيين أو تغيير مدير الوحدة"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-50 hover:bg-emerald-700 text-emerald-800 hover:text-white border border-emerald-300 transition-colors cursor-pointer"
+                >
+                  <UserCheck className="w-3.5 h-3.5" />
+                  <span className="hidden md:inline">
+                    {node.manager_employee_id ? 'تغيير المدير' : 'تعيين مدير'}
+                  </span>
+                </button>
                 {node.level_number < 5 && node.is_active && (
                   <button
                     type="button"
@@ -827,6 +907,63 @@ export function OrgUnitsPage() {
         </div>
       </div>
 
+            {mgrBanner && (
+        <div className="p-4 rounded-2xl bg-emerald-50 border-2 border-emerald-400 text-emerald-950 text-xs space-y-2 shadow-xs">
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-2 font-extrabold text-sm">
+              <UserCheck className="w-4 h-4 text-emerald-700 shrink-0" />
+              <span>
+                تم تحديث مدير الوحدة ({mgrBanner.unit.name_ar}):{' '}
+                {mgrBanner.unit.manager_employee_name || 'بدون مدير (تم الإزالة)'}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setMgrBanner(null)}
+              className="text-emerald-700 hover:text-emerald-950 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          {mgrBanner.needs_2fa_enrollment && (
+            <p className="text-emerald-900 font-semibold">
+              • تم منح المدير صلاحية الموافقة وتفعيل إلزامية Google Authenticator (OTP 2FA) — يدخل لأول مرة من بوابة الإدارة والمدراء (/admin/login) لربط التطبيق.
+            </p>
+          )}
+          {mgrBanner.warning && (
+            <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 font-semibold flex items-start gap-2">
+              <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <span>{mgrBanner.warning}</span>
+            </div>
+          )}
+          {mgrBanner.reverted_to_employee_pin && (
+            <div className="p-3 rounded-xl bg-amber-100 border-2 border-amber-400 text-amber-950 space-y-1">
+              <div className="font-extrabold">
+                تنبيه مهم للمدير السابق (عاد إلى حساب موظف عادي):
+              </div>
+              <div>
+                رقم الهاتف:{' '}
+                <strong className="font-mono" dir="ltr">
+                  {mgrBanner.reverted_user_phone}
+                </strong>{' '}
+                — الرمز السري الجديد (PIN):{' '}
+                <strong className="font-mono text-base px-2 py-0.5 rounded bg-white border border-amber-400" dir="ltr">
+                  {mgrBanner.reverted_to_employee_pin}
+                </strong>
+              </div>
+              <div className="text-[11px]">
+                احفظ هذا الرمز وسلّمه للموظف للدخول من بوابة الموظفين (/login) — لن يظهر مرة أخرى.
+              </div>
+            </div>
+          )}
+          {mgrBanner.escalated_requests > 0 && (
+            <p className="text-[11px] font-bold text-slate-700">
+              • تم تصعيد {mgrBanner.escalated_requests} طلب إجازة معلّق تلقائياً إلى الموارد البشرية.
+            </p>
+          )}
+        </div>
+      )}
+
       {errorMsg && (
         <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-bold flex items-center gap-2">
           <AlertCircle className="w-4 h-4 shrink-0" />
@@ -865,6 +1002,7 @@ export function OrgUnitsPage() {
                   <th className="px-4 py-3 font-bold">المستوى</th>
                   <th className="px-4 py-3 font-bold">الوحدة الأم</th>
                   <th className="px-4 py-3 font-bold">المحافظة</th>
+                  <th className="px-4 py-3 font-bold">المدير المباشر</th>
                   <th className="px-4 py-3 font-bold">المسميات</th>
                   <th className="px-4 py-3 font-bold">الحالة</th>
                   {isAdmin && <th className="px-4 py-3 font-bold text-center">إجراءات</th>}
@@ -898,6 +1036,16 @@ export function OrgUnitsPage() {
                           : 'مركزي'}
                       </td>
                       <td className="px-4 py-3">
+                        {u.manager_employee_name ? (
+                          <span className="inline-flex items-center gap-1 text-emerald-800 font-bold">
+                            <UserCheck className="w-3.5 h-3.5" />
+                            <span>{u.manager_employee_name}</span>
+                          </span>
+                        ) : (
+                          <span className="text-slate-400">—</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3">
                         <button
                           type="button"
                           onClick={() => openJobsModal(u)}
@@ -921,6 +1069,13 @@ export function OrgUnitsPage() {
                       {isAdmin && (
                         <td className="px-4 py-3 text-center whitespace-nowrap">
                           <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => openManagerModal(u)}
+                              className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold cursor-pointer"
+                            >
+                              المدير
+                            </button>
                             <button
                               type="button"
                               onClick={() => openEditModal(u)}
@@ -1373,6 +1528,139 @@ export function OrgUnitsPage() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* نافذة تعيين / تغيير مدير الوحدة التنظيمية */}
+      {mgrModalUnit && isAdmin && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border-2 border-[#BBA168] w-full max-w-lg shadow-2xl overflow-hidden max-h-[90vh] flex flex-col">
+            <div className="bg-[#0B2E25] text-[#CEB682] px-5 py-4 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <UserCheck className="w-4 h-4" />
+                <h3 className="font-bold text-sm">
+                  تعيين مدير الوحدة — {mgrModalUnit.name_ar}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMgrModalUnit(null)}
+                className="hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 overflow-y-auto">
+              <div className="p-3 rounded-xl bg-[#FAF7F0] border border-[#BBA168]/40 text-xs space-y-1">
+                <div>
+                  <span className="text-slate-500">المدير الحالي: </span>
+                  <strong className="text-[#0B2E25]">
+                    {mgrModalUnit.manager_employee_name || 'غير معيّن'}
+                  </strong>
+                </div>
+                <p className="text-[11px] text-slate-600">
+                  عند تعيين مدير، تُمنح له تلقائياً صلاحية قبول/رفض طلبات موظفي الوحدة ويصبح تسجيل دخوله عبر Google Authenticator (OTP 2FA).
+                </p>
+              </div>
+
+              {mgrError && (
+                <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-semibold">
+                  {mgrError}
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-bold text-[#0B2E25] mb-1.5">
+                  ابحث عن الموظف بالاسم أو الكود أو الهاتف
+                </label>
+                <div className="relative">
+                  <Search className="w-4 h-4 text-[#9E824C] absolute right-3 top-2.5" />
+                  <input
+                    type="text"
+                    value={mgrSearch}
+                    onChange={(e) => setMgrSearch(e.target.value)}
+                    placeholder="اكتب اسم الموظف أو رقمه..."
+                    className="w-full pr-9 pl-3 py-2 rounded-xl border border-slate-300 focus:border-[#0B2E25] text-xs"
+                  />
+                </div>
+              </div>
+
+              <div className="border border-[#BBA168]/40 rounded-xl max-h-60 overflow-y-auto divide-y divide-slate-100">
+                {mgrLoadingEmps ? (
+                  <div className="p-6 text-center text-xs text-slate-500">جاري البحث...</div>
+                ) : mgrCandidates.length === 0 ? (
+                  <div className="p-6 text-center text-xs text-slate-400">
+                    لا توجد نتائج مطابقة.
+                  </div>
+                ) : (
+                  mgrCandidates.map((emp) => {
+                    const selected = mgrSelectedId === emp.id;
+                    return (
+                      <button
+                        key={emp.id}
+                        type="button"
+                        onClick={() => setMgrSelectedId(emp.id)}
+                        className={`w-full text-right px-3.5 py-2.5 text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                          selected
+                            ? 'bg-[#0B2E25] text-[#CEB682]'
+                            : 'hover:bg-[#FAF7F0] text-[#0B2E25]'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="font-bold truncate">{emp.full_name_spaced}</div>
+                          <div
+                            className={`text-[11px] truncate ${
+                              selected ? 'text-slate-200' : 'text-slate-500'
+                            }`}
+                          >
+                            {emp.job_title_name || '—'} ·{' '}
+                            <span className="font-mono" dir="ltr">
+                              {emp.employee_code || emp.phone_number}
+                            </span>
+                          </div>
+                        </div>
+                        {selected && <CheckCircle2 className="w-4 h-4 shrink-0" />}
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+
+              <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 flex-wrap">
+                {mgrModalUnit.manager_employee_id ? (
+                  <button
+                    type="button"
+                    disabled={mgrSaving}
+                    onClick={() => handleSaveManager(null)}
+                    className="px-3.5 py-2 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 text-xs font-bold disabled:opacity-50 cursor-pointer"
+                  >
+                    إزالة المدير الحالي
+                  </button>
+                ) : (
+                  <span />
+                )}
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setMgrModalUnit(null)}
+                    className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold cursor-pointer"
+                  >
+                    إلغاء
+                  </button>
+                  <button
+                    type="button"
+                    disabled={mgrSaving || mgrSelectedId === null}
+                    onClick={() => handleSaveManager(mgrSelectedId)}
+                    className="px-5 py-2 rounded-xl bg-[#0B2E25] hover:bg-[#114235] text-[#CEB682] border border-[#BBA168] text-xs font-bold disabled:opacity-50 cursor-pointer"
+                  >
+                    {mgrSaving ? 'جاري الحفظ...' : 'حفظ وتعيين المدير'}
+                  </button>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       )}

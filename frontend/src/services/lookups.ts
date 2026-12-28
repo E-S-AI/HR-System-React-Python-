@@ -8,6 +8,7 @@ import type {
   OrgUnit,
   OrgUnitCreate,
   OrgUnitUpdate,
+  OrgUnitManagerResult,
 } from '../types/org';
 
 export async function fetchOrgUnits(): Promise<OrgUnit[]> {
@@ -32,6 +33,15 @@ export async function deleteOrgUnit(unitId: number): Promise<void> {
   await api.delete(`/org-units/${unitId}`);
 }
 
+export async function assignOrgUnitManager(
+  unitId: number,
+  managerEmployeeId: number | null
+): Promise<OrgUnitManagerResult> {
+  const res = await api.put<OrgUnitManagerResult>(`/org-units/${unitId}/manager`, {
+    manager_employee_id: managerEmployeeId,
+  });
+  return res.data;
+}
 /** GET /org-units/template — تنزيل قالب Excel (Blob) */
 export async function downloadOrgUnitsTemplate(): Promise<void> {
   const res = await api.get<Blob>('/org-units/template', { responseType: 'blob' });

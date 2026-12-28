@@ -18,7 +18,11 @@ import type {
   RecalcRequest,
   RejectRequest,
   TransactionRead,
-} from '../types/leaves';
+  ManagerApproveRequest,
+  TeamLeaveView,
+} from '../types/leaves'; 
+  
+
 
 // ------------------------------------------------ Utilities (reused from importsExports)
 function extractFilenameFromHeader(
@@ -216,6 +220,39 @@ export async function rejectLeaveRequest(
   return res.data;
 }
 
+/** GET /leave-requests/team — طلبات فريق المدير المباشر */
+export async function fetchTeamLeaveRequests(params?: {
+  view?: TeamLeaveView;
+  skip?: number;
+  limit?: number;
+}): Promise<LeaveRequestRead[]> {
+  const res = await api.get<LeaveRequestRead[]>('/leave-requests/team', { params });
+  return res.data;
+}
+
+/** POST /leave-requests/{id}/manager-approve — قبول المدير وإحالة لـ HR */
+export async function managerApproveLeaveRequest(
+  requestId: number,
+  data: ManagerApproveRequest = {}
+): Promise<LeaveRequestRead> {
+  const res = await api.post<LeaveRequestRead>(
+    `/leave-requests/${requestId}/manager-approve`,
+    data
+  );
+  return res.data;
+}
+
+/** POST /leave-requests/{id}/manager-reject — رفض المدير وتحرير الرصيد */
+export async function managerRejectLeaveRequest(
+  requestId: number,
+  data: RejectRequest
+): Promise<LeaveRequestRead> {
+  const res = await api.post<LeaveRequestRead>(
+    `/leave-requests/${requestId}/manager-reject`,
+    data
+  );
+  return res.data;
+}
 /**
  * POST /leave-requests/maintenance/expire-overdue — ADMIN فقط: رفض الطلبات المنتهية
  */

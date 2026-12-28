@@ -31,6 +31,7 @@ interface NavItem {
 }
 
 const HR_ROLES = ['CENTRAL_ADMIN', 'CENTRAL_HR', 'DIRECTORATE_HR'];
+const ROLE_PRIORITY = ['CENTRAL_ADMIN', 'CENTRAL_HR', 'DIRECTORATE_HR', 'MANAGER', 'EMPLOYEE'];
 
 const NAV_ITEMS: NavItem[] = [
   {
@@ -63,20 +64,20 @@ const NAV_ITEMS: NavItem[] = [
     label: 'الإجازات والأرصدة والنماذج',
     branchLabel: 'الإجازات والأرصدة',
     icon: CalendarCheck2,
-    roles: [...HR_ROLES, 'EMPLOYEE'],
+    roles: [...HR_ROLES, 'MANAGER', 'EMPLOYEE'],
   },
   {
     to: '/my-attendance',
     label: 'تقرير بصمتي',
     icon: Fingerprint,
-    roles: [...HR_ROLES, 'EMPLOYEE'],
+    roles: [...HR_ROLES, 'MANAGER', 'EMPLOYEE'],
     requiresEmployee: true,
   },
   {
     to: '/documents',
     label: 'السياسات والقرارات والتعاميم',
     icon: BookOpenText,
-    roles: [...HR_ROLES, 'EMPLOYEE'],
+    roles: [...HR_ROLES, 'MANAGER', 'EMPLOYEE'],
   },
   {
     to: '/attendance',
@@ -110,13 +111,14 @@ export function Layout() {
     (item) =>
       hasRole(...item.roles) && (!item.requiresEmployee || hasEmployeeProfile)
   );
-  const primaryRole = user?.roles?.[0] || 'EMPLOYEE';
-  const isStaff = hasRole(...HR_ROLES);
+  const primaryRole =
+    ROLE_PRIORITY.find((r) => user?.roles?.includes(r)) || user?.roles?.[0] || 'EMPLOYEE';
+  const usesOtpPortal = hasRole(...HR_ROLES, 'MANAGER');
   const isBranchOnly = !hasRole('CENTRAL_ADMIN', 'CENTRAL_HR') && hasRole('DIRECTORATE_HR');
 
   const handleLogout = () => {
     logout();
-    navigate(isStaff ? '/admin/login' : '/login', { replace: true });
+    navigate(usesOtpPortal ? '/admin/login' : '/login', { replace: true });
   };
 
   return (

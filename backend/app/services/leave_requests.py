@@ -555,7 +555,7 @@ async def fetch_read(db: AsyncSession, request_id: int) -> LeaveRequestRead:
     row = (await db.execute(_base_select().where(LeaveRequest.id == request_id))).first()
     if row is None:
         raise _bad(404, "الطلب غير موجود")
-    return to_read(*row)
+    return (await _enrich_reads(db, [row]))[0]
 
 
 async def list_mine(
@@ -579,7 +579,7 @@ async def list_mine(
     rows = (
         await db.execute(stmt.order_by(LeaveRequest.id.desc()).offset(skip).limit(limit))
     ).all()
-    return [to_read(*r) for r in rows]
+    return await _enrich_reads(db, rows)
 
 
 async def list_for_hr(
@@ -610,7 +610,7 @@ async def list_for_hr(
     rows = (
         await db.execute(stmt.order_by(LeaveRequest.id.desc()).offset(skip).limit(limit))
     ).all()
-    return [to_read(*r) for r in rows]
+    return await _enrich_reads(db, rows)
 
 
 async def list_logs(db: AsyncSession, request_id: int) -> list[LeaveApprovalLog]:

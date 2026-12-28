@@ -413,14 +413,14 @@ export function HrRequestsTab({ onChanged }: HrRequestsTabProps) {
                   <th className="p-2.5 text-right">الفترة</th>
                   <th className="p-2.5 text-right">المدة</th>
                   <th className="p-2.5 text-right">الحالة</th>
-                  <th className="p-2.5 text-right">الورقة (72 ساعة)</th>
+                  <th className="p-2.5 text-right">موافقة المدير / المرفق</th>
                   <th className="p-2.5 text-center">الإجراءات</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#BBA168]/20">
                 {items.map((req) => {
                   const paperState = isExpiringOrOverdue(req);
-                  const canDecide = !isTerminalStatus(req.status);
+                  const canDecide = req.status === 'PENDING_HR_APPROVAL';
                   const awaitingPaper = isAwaitingPaperStatus(req.status);
 
                   return (
@@ -435,11 +435,14 @@ export function HrRequestsTab({ onChanged }: HrRequestsTabProps) {
                         <div className="font-bold text-[#0B2E25]">
                           {req.employee_name}
                         </div>
-                        {req.employee_code && (
-                          <div className="text-slate-500 font-mono">
-                            {req.employee_code}
-                          </div>
-                        )}
+                        <div className="text-[11px] text-slate-500 flex items-center gap-1.5 flex-wrap">
+                          {req.org_unit_name && <span>{req.org_unit_name}</span>}
+                          {req.employee_code && (
+                            <span className="font-mono text-[#9E824C]" dir="ltr">
+                              {req.employee_code}
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="p-2.5">{req.leave_type_name_ar}</td>
                       <td className="p-2.5 font-mono">
@@ -456,7 +459,7 @@ export function HrRequestsTab({ onChanged }: HrRequestsTabProps) {
                                 ? 'bg-red-100 text-red-800'
                                 : req.status.includes('CANCEL')
                                   ? 'bg-slate-100 text-slate-600'
-                                  : awaitingPaper
+                                  : awaitingPaper || req.status === 'PENDING_MANAGER_APPROVAL'
                                     ? 'bg-amber-100 text-amber-900'
                                     : 'bg-blue-100 text-blue-800'
                           }`}
@@ -503,7 +506,24 @@ export function HrRequestsTab({ onChanged }: HrRequestsTabProps) {
                           </div>
                         )}
                         {!req.paper_uploaded && !paperState && (
-                          <span className="text-slate-400">—</span>
+                          req.manager_reviewer_name ? (
+                            <div className="text-[11px] space-y-0.5">
+                              <span className="inline-block px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 font-bold">
+                                موافقة المدير: {req.manager_reviewer_name}
+                              </span>
+                              {req.manager_notes && (
+                                <div className="text-slate-500 truncate max-w-[180px]" title={req.manager_notes}>
+                                  {req.manager_notes}
+                                </div>
+                              )}
+                            </div>
+                          ) : req.status === 'PENDING_MANAGER_APPROVAL' ? (
+                            <span className="text-amber-800 font-semibold text-[11px]">
+                              بانتظار موافقة المدير
+                            </span>
+                          ) : (
+                            <span className="text-slate-400">مسار إلكتروني</span>
+                          )
                         )}
                       </td>
                       <td className="p-2.5">
@@ -546,7 +566,7 @@ export function HrRequestsTab({ onChanged }: HrRequestsTabProps) {
                               >
                                 <X className="w-3.5 h-3.5" />
                               </button>
-                              {!req.paper_uploaded && (
+                              {awaitingPaper && !req.paper_uploaded && (
                                 <label
                                   title="رفع الورقة نيابة عن الموظف"
                                   className="p-1.5 rounded-md border border-amber-500 text-amber-700 hover:bg-amber-50 cursor-pointer"
@@ -635,6 +655,26 @@ export function HrRequestsTab({ onChanged }: HrRequestsTabProps) {
                     <div className="col-span-2">
                       <span className="text-slate-500">السبب: </span>
                       <span>{detailItem.reason}</span>
+                    </div>
+                  )}
+                  {detailItem.org_unit_name && (
+                    <div>
+                      <span className="text-slate-500">الوحدة التنظيمية: </span>
+                      <span className="font-bold">{detailItem.org_unit_name}</span>
+                    </div>
+                  )}
+                  {detailItem.manager_reviewer_name && (
+                    <div>
+                      <span className="text-slate-500">المدير المراجع: </span>
+                      <span className="font-bold text-[#0B2E25]">
+                        {detailItem.manager_reviewer_name}
+                      </span>
+                    </div>
+                  )}
+                  {detailItem.manager_notes && (
+                    <div className="col-span-2">
+                      <span className="text-slate-500">ملاحظات المدير: </span>
+                      <span>{detailItem.manager_notes}</span>
                     </div>
                   )}
                   {detailItem.hr_notes && (
