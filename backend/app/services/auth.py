@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import DUMMY_HASH, decrypt_text, verify_secret, verify_totp
 from app.models import User
-from app.services.users import is_privileged
+from app.services.users import requires_2fa
 
 MAX_ATTEMPTS = 5
 LOCK_MINUTES = 15
@@ -69,5 +69,5 @@ async def authenticate(
     await db.commit()
 
     # حساب إداري لم يفعّل Google Authenticator بعد => توكن للتفعيل فقط
-    scope = "enroll" if is_privileged(user) and not user.require_google_auth else "full"
+    scope = "enroll" if requires_2fa(user) and not user.require_google_auth else "full"
     return user, scope

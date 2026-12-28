@@ -373,7 +373,8 @@ async def patch_employee(
     if new_cat and emp.employee_code is None:
         # أول تحديد للفئة يولّد الكود الثابت
         changes["employee_code"] = (None, f"{new_val('governorate_code')}-{new_cat}-{emp.formatted_serial}")
-
+    old_gov_before = emp.governorate_code
+    old_unit_before = emp.org_unit_id
     for f, (_, new_v) in changes.items():
         setattr(emp, f, new_v)
     if NAME_FIELDS & set(changes):
@@ -421,6 +422,48 @@ async def patch_employee(
                         new_value="false",
                         change_reason="تعطيل الحساب بسبب تحديد تاريخ إنهاء الخدمة",
                     )
+                )
+                terminated_now = (
+            "termination_date" in changes and changes["termination_date"][1] is not None
+        )
+        moved_org_or_gov = ("org_unit_id" in changes) or ("governorate_code" in changes)
+        if terminated_now or moved_org_or_gov:
+            from app.services.manager_routing import (
+                detach_manager_on_employee_change,
+                reconcile_pending_manager_requests,
+            )
+
+            detached = await detach_manager_on_employee_change(
+                db,
+                emp,
+                actor_id=actor.id,
+                terminated=terminated_now,
+                old_gov=old_gov_before,
+                new_gov=emp.governorate_code,
+                old_unit_id=old_unit_before,
+                new_unit_id=emp.org_unit_id,
+            )
+            if detached:
+                logs.append(
+                    EmployeeChangeLog(
+                        employee_id=emp.id,
+                        changed_by_user_id=actor.id,
+                        field_name="org_manager",
+                        old_value="، ".join(detached),
+                        new_value=None,
+                        change_reason=(
+                            "إلغاء إدارة الوحدة تلقائياً بسبب إنهاء الخدمة"
+                            if terminated_now
+                            else "إلغاء إدارة الوحدة تلقائياً بسبب النقل إلى جهة/محافظة أخرى"
+                        ),
+                    )
+                )
+            if moved_org_or_gov:
+                await reconcile_pending_manager_requests(
+                    db,
+                    employee_ids={emp.id},
+                    actor_id=actor.id,
+                    reason="نقل الموظف إلى وحدة تنظيمية أو محافظة أخرى",
                 )
         db.add_all(logs)
         await db.commit()

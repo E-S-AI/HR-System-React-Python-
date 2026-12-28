@@ -33,6 +33,9 @@ class OrgUnit(Base):
     parent_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("org_units.id"), index=True
     )
+    manager_employee_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("employees.id", ondelete="SET NULL"), index=True
+    )
     is_active: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()

@@ -23,6 +23,7 @@ except ImportError:
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 STAFF_ROLES = {"CENTRAL_ADMIN", "CENTRAL_HR", "DIRECTORATE_HR"}
+OTP_PORTAL_ROLES = {"CENTRAL_ADMIN", "CENTRAL_HR", "DIRECTORATE_HR", "MANAGER"}
 
 
 def _extract_org_level_3_from_raw(raw: dict | None) -> str | None:
@@ -89,17 +90,19 @@ async def login(data: LoginRequest, db: AsyncSession = Depends(get_db)):
         db, data.phone_number.strip(), data.password, data.pin, data.otp
     )
 
-    is_staff = user.is_super_admin or bool({r.code for r in user.roles} & STAFF_ROLES)
+    uses_otp_portal = user.is_super_admin or bool(
+        {r.code for r in user.roles} & OTP_PORTAL_ROLES
+    )
 
-    if data.portal == "employee" and is_staff:
+    if data.portal == "employee" and uses_otp_portal:
         raise HTTPException(
             status_code=403,
-            detail="هذا الحساب إداري، لا يمكن الدخول من بوابة الموظفين",
+            detail="حسابك إداري أو يحمل صلاحية مدير ويتطلب الدخول عبر Google Authenticator من بوابة الإدارة والمدراء",
         )
-    if data.portal == "staff" and not is_staff:
+    if data.portal == "staff" and not uses_otp_portal:
         raise HTTPException(
             status_code=403,
-            detail="هذه البوابة مخصصة للإدارة والموارد البشرية فقط، يرجى استخدام بوابة الموظفين",
+            detail="هذه البوابة مخصصة للإدارة والمدراء والموارد البشرية فقط، يرجى استخدام بوابة الموظفين",
         )
 
     return TokenResponse(

@@ -83,7 +83,18 @@ async def update_org_unit(
     if "is_active" in fields and data.is_active is not None:
         unit.is_active = data.is_active
     unit.governorate_code = new_gov
+    if parent_changed or ("is_active" in fields and data.is_active is not None):
+        from app.services.manager_routing import (
+            reconcile_pending_manager_requests,
+            sync_manager_role,
+        )
 
+        await db.flush()
+        if unit.manager_employee_id is not None and not unit.is_active:
+            await sync_manager_role(db, unit.manager_employee_id, None)
+        await reconcile_pending_manager_requests(
+            db, reason="تعديل تسلسل أو حالة الوحدة التنظيمية"
+        )
     try:
         await db.commit()
     except IntegrityError:
@@ -158,6 +169,79 @@ async def delete_org_unit(db: AsyncSession, unit_id: int) -> None:
         )
     await db.delete(unit)
     await db.commit()
+
+async def assign_org_unit_manager(
+    db: AsyncSession,
+    actor: User,
+    unit_id: int,
+    manager_employee_id: int | None,
+) -> dict:
+    from app.services.audit import log_audit
+    from app.services.manager_routing import (
+        reconcile_pending_manager_requests,
+        sync_manager_role,
+    )
+
+    unit = await db.scalar(
+        select(OrgUnit).where(OrgUnit.id == unit_id).with_for_update()
+    )
+    if unit is None:
+        raise HTTPException(status_code=404, detail="الوحدة التنظيمية غير موجودة")
+
+    new_mgr_emp: Employee | None = None
+    if manager_employee_id is not None:
+        new_mgr_emp = await db.get(Employee, manager_employee_id)
+        if new_mgr_emp is None:
+            raise HTTPException(status_code=404, detail="الموظف المختار غير موجود")
+        if new_mgr_emp.termination_date is not None:
+            raise HTTPException(
+                status_code=422,
+                detail="لا يمكن تعيين موظف منتهية خدمته كمدير وحدة",
+            )
+
+    old_mgr_id = unit.manager_employee_id
+    unit.manager_employee_id = manager_employee_id
+    await db.flush()
+
+    old_info: dict = {}
+    if old_mgr_id is not None and old_mgr_id != manager_employee_id:
+        old_info = await sync_manager_role(db, old_mgr_id, actor.id)
+
+    new_info: dict = {}
+    if manager_employee_id is not None:
+        new_info = await sync_manager_role(db, manager_employee_id, actor.id)
+
+    escalated = await reconcile_pending_manager_requests(
+        db,
+        actor_id=actor.id,
+        reason=f"تحديث مدير الوحدة ({unit.name_ar})",
+    )
+
+    log_audit(
+        db,
+        user_id=actor.id,
+        action_type="ORG_MANAGER_ASSIGN",
+        target_table="org_units",
+        target_record_id=unit.id,
+        org_unit_id=unit.id,
+        old_data={"manager_employee_id": old_mgr_id},
+        new_data={
+            "manager_employee_id": manager_employee_id,
+            "escalated_requests": escalated,
+        },
+    )
+    await db.commit()
+    await db.refresh(unit)
+
+    return {
+        "unit": unit,
+        "manager_employee_name": new_mgr_emp.full_name_spaced if new_mgr_emp else None,
+        "escalated_requests": escalated,
+        "warning": new_info.get("warning"),
+        "needs_2fa_enrollment": bool(new_info.get("needs_2fa_enrollment")),
+        "reverted_to_employee_pin": old_info.get("reverted_to_employee_pin"),
+        "reverted_user_phone": old_info.get("reverted_user_phone"),
+    }
 
 
 async def list_scopes(db: AsyncSession, user_id: int) -> list[UserScope]:

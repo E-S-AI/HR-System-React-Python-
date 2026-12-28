@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import get_db
 from app.core.security import decode_access_token
 from app.models import User
-from app.services.users import is_privileged
+from app.services.users import requires_2fa
 
 bearer = HTTPBearer(auto_error=False)
 
@@ -30,7 +30,7 @@ async def get_current_user(
 ) -> User:
     user, scope = await _load(creds, db)
     # نفحص حالة الحساب من القاعدة لا من التوكن فقط (يغطي إعادة تعيين المصادقة)
-    if scope != "full" or (is_privileged(user) and not user.require_google_auth):
+    if scope != "full" or (requires_2fa(user) and not user.require_google_auth):
         raise HTTPException(
             status_code=403,
             detail="يجب تفعيل Google Authenticator أولاً قبل متابعة العمل",

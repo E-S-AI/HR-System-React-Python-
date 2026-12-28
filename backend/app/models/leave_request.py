@@ -22,6 +22,8 @@ from app.core.database import Base
 
 STATUSES = (
     "AWAITING_PAPER",
+    "PENDING_MANAGER_APPROVAL",
+    "REJECTED_BY_MANAGER",
     "PENDING_HR_APPROVAL",
     "APPROVED",
     "REJECTED_BY_HR",
@@ -66,6 +68,11 @@ class LeaveRequest(Base):
 
     status: Mapped[str] = mapped_column(String(40))
     hr_reviewer_id: Mapped[int | None] = mapped_column(BigInteger, ForeignKey("users.id"))
+    manager_reviewer_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("users.id"), index=True
+    )
+    manager_action_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    manager_notes: Mapped[str | None] = mapped_column(Text)
     hr_action_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     hr_notes: Mapped[str | None] = mapped_column(Text)
     created_by_user_id: Mapped[int | None] = mapped_column(

@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import require_roles
 from app.core.database import get_db
-from app.models import OrgUnit, User
+from app.models import OrgUnit, User , Employee
 from app.models.org import OrgUnitJobTitle
 from app.schemas.org import (
     OrgUnitCreate,
@@ -17,6 +17,8 @@ from app.schemas.org import (
     OrgUnitUpdate,
     ScopeCreate,
     ScopeRead,
+    OrgUnitManagerAssign, 
+    OrgUnitManagerResult
 )
 from app.services import org as svc
 from app.services.scope import get_scope
@@ -41,12 +43,41 @@ async def list_units(
     db: AsyncSession = Depends(get_db),
     actor: User = Depends(hr_or_admin),
 ):
-    stmt = select(OrgUnit).order_by(OrgUnit.level_number, OrgUnit.id)
+    stmt = (
+        select(OrgUnit, Employee.full_name_spaced)
+        .outerjoin(Employee, OrgUnit.manager_employee_id == Employee.id)
+        .order_by(OrgUnit.level_number, OrgUnit.id)
+    )
     scope = await get_scope(db, actor)
     if scope is not None:
         stmt = stmt.where(scope.org_unit_filter())
-    rows = await db.scalars(stmt)
-    return rows.all()
+    rows = (await db.execute(stmt)).all()
+    out: list[OrgUnitRead] = []
+    for u, mgr_name in rows:
+        item = OrgUnitRead.model_validate(u)
+        item.manager_employee_name = mgr_name
+        out.append(item)
+    return out
+
+
+@router.put("/org-units/{unit_id}/manager", response_model=OrgUnitManagerResult)
+async def set_unit_manager(
+    unit_id: int,
+    data: OrgUnitManagerAssign,
+    db: AsyncSession = Depends(get_db),
+    actor: User = Depends(admin_only),
+):
+    res = await svc.assign_org_unit_manager(db, actor, unit_id, data.manager_employee_id)
+    unit_read = OrgUnitRead.model_validate(res["unit"])
+    unit_read.manager_employee_name = res["manager_employee_name"]
+    return OrgUnitManagerResult(
+        unit=unit_read,
+        escalated_requests=res["escalated_requests"],
+        warning=res["warning"],
+        needs_2fa_enrollment=res["needs_2fa_enrollment"],
+        reverted_to_employee_pin=res["reverted_to_employee_pin"],
+        reverted_user_phone=res["reverted_user_phone"],
+    )
 
 
 @router.patch("/org-units/{unit_id}", response_model=OrgUnitRead)

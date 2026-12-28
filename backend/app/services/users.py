@@ -14,6 +14,7 @@ from app.models.org import OrgUnit, UserScope
 
 
 PRIVILEGED = {"CENTRAL_ADMIN", "CENTRAL_HR", "DIRECTORATE_HR"}
+TWOFA_ROLES = {"CENTRAL_ADMIN", "CENTRAL_HR", "DIRECTORATE_HR", "MANAGER"}
 
 
 def is_admin(user: User) -> bool:
@@ -22,6 +23,10 @@ def is_admin(user: User) -> bool:
 
 def is_privileged(user: User) -> bool:
     return user.is_super_admin or bool({r.code for r in user.roles} & PRIVILEGED)
+
+
+def requires_2fa(user: User) -> bool:
+    return user.is_super_admin or bool({r.code for r in user.roles} & TWOFA_ROLES)
 
 
 async def get_manageable_user(db: AsyncSession, actor: User, user_id: int) -> User:
@@ -72,6 +77,15 @@ async def create_employee_account(
         created_by_user_id=actor.id,
     )
     user.roles.append(role)
+    is_assigned_manager = await db.scalar(
+        select(OrgUnit.id)
+        .where(OrgUnit.manager_employee_id == employee.id, OrgUnit.is_active.is_(True))
+        .limit(1)
+    )
+    if is_assigned_manager is not None:
+        mgr_role = await db.scalar(select(Role).where(Role.code == "MANAGER"))
+        if mgr_role is not None:
+            user.roles.append(mgr_role)
     db.add(user)
     try:
         await db.commit()
@@ -210,5 +224,15 @@ async def set_active(
         raise HTTPException(status_code=400, detail="لا يمكنك تعطيل حسابك بنفسك")
     target = await get_manageable_user(db, actor, user_id)
     target.is_active = active
+    target.is_active = active
+    await db.flush()
+    if not active and target.employee_id is not None:
+        from app.services.manager_routing import reconcile_pending_manager_requests
+
+        await reconcile_pending_manager_requests(
+            db,
+            actor_id=actor.id,
+            reason="تعطيل حساب المدير المباشر",
+        )
     await db.commit()
     return target

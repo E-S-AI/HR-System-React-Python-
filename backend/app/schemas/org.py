@@ -25,7 +25,22 @@ class OrgUnitRead(BaseModel):
     level_number: int
     governorate_code: str | None
     parent_id: int | None
+    manager_employee_id: int | None = None
+    manager_employee_name: str | None = None
     is_active: bool
+
+
+class OrgUnitManagerAssign(BaseModel):
+    manager_employee_id: int | None = None
+
+
+class OrgUnitManagerResult(BaseModel):
+    unit: OrgUnitRead
+    escalated_requests: int = 0
+    warning: str | None = None
+    needs_2fa_enrollment: bool = False
+    reverted_to_employee_pin: str | None = None
+    reverted_user_phone: str | None = None
 
 
 class ScopeCreate(BaseModel):

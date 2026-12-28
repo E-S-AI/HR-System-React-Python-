@@ -21,6 +21,7 @@ from app.models import (
     LeaveType,
     User,
     WorkSchedule,
+    OrgUnit,
 )
 from app.schemas.leave_request import (
     DECISION_LEAVE_TYPES,
@@ -48,10 +49,19 @@ from app.services.leave_rules import (
 )
 from app.services.scope import get_scope
 from app.services.users import is_privileged
-
+from app.services.manager_routing import (
+    is_current_manager_for_request,
+    pending_request_ids_for_manager,
+    resolve_approving_manager,
+)
 logger = logging.getLogger(__name__)
 
-ACTIVE_STATUSES = ("AWAITING_PAPER", "PENDING_HR_APPROVAL", "APPROVED")
+ACTIVE_STATUSES = (
+    "AWAITING_PAPER",
+    "PENDING_MANAGER_APPROVAL",
+    "PENDING_HR_APPROVAL",
+    "APPROVED",
+)
 MAX_PAPER_BYTES = 8 * 1024 * 1024
 
 
@@ -368,11 +378,14 @@ async def create_request(db: AsyncSession, user: User, data: LeaveRequestCreate)
                 409,
                 f"رصيدك غير كافٍ: المطلوب {minutes} دقيقة والمتاح {max(0, available)} دقيقة",
             )
-
-    deadline = (
-        now_utc + timedelta(hours=lt.paper_upload_grace_hours or 72)
-        if lt.enforce_72h_rule
-        else None
+    mgr_emp, mgr_user, _ = await resolve_approving_manager(db, employee)
+    initial_status = (
+        "PENDING_MANAGER_APPROVAL" if mgr_user is not None else "PENDING_HR_APPROVAL"
+    )
+    submit_comment = (
+        f"بانتظار موافقة المدير المباشر ({mgr_emp.full_name_spaced})"
+        if mgr_emp is not None and mgr_user is not None
+        else "إحالة مباشرة للموارد البشرية لعدم وجود مدير مباشر نشط في التسلسل التنظيمي"
     )
     req = LeaveRequest(
         employee_id=user.employee_id,
@@ -385,14 +398,15 @@ async def create_request(db: AsyncSession, user: User, data: LeaveRequestCreate)
         duration_days=plan["days"],
         duration_minutes=minutes,
         reason=data.reason,
-        status="AWAITING_PAPER",
-        attachment_deadline_at=deadline,
+        status=initial_status,
+        attachment_deadline_at=None,
         created_by_user_id=user.id,
         created_at=now_utc,
     )
     db.add(req)
     await db.flush()
-    _log(db, req.id, user.id, None, "AWAITING_PAPER", "SUBMIT")
+    _log(db, req.id, user.id, None, initial_status, "SUBMIT", submit_comment)
+
     if balance is not None:
         balance.reserved_minutes += minutes
         db.add(
@@ -431,24 +445,35 @@ async def _own_request(
 
 
 async def get_visible(db: AsyncSession, user: User, request_id: int) -> LeaveRequest:
-    """صاحب الطلب، أو HR ضمن نطاقه. غير ذلك: غير موجود."""
+    """صاحب الطلب، أو مديره المباشر، أو HR ضمن نطاقه."""
     req = await db.get(LeaveRequest, request_id)
     if req is None:
         raise _bad(404, "الطلب غير موجود")
     if user.employee_id is not None and user.employee_id == req.employee_id:
         return req
+    if req.manager_reviewer_id == user.id:
+        return req
     if is_privileged(user):
         await visible_employee(db, user, req.employee_id)
+        return req
+    if await is_current_manager_for_request(db, user, req):
         return req
     raise _bad(404, "الطلب غير موجود")
 
 
-def to_read(r: LeaveRequest, lt: LeaveType, emp: Employee) -> LeaveRequestRead:
+def to_read(
+    r: LeaveRequest,
+    lt: LeaveType,
+    emp: Employee,
+    org_unit_name: str | None = None,
+    manager_reviewer_name: str | None = None,
+) -> LeaveRequestRead:
     return LeaveRequestRead(
         id=r.id,
         employee_id=r.employee_id,
         employee_name=emp.full_name_spaced,
         employee_code=emp.employee_code,
+        org_unit_name=org_unit_name,
         leave_type_code=lt.code,
         leave_type_name_ar=lt.name_ar,
         entry_source=r.entry_source,
@@ -463,12 +488,59 @@ def to_read(r: LeaveRequest, lt: LeaveType, emp: Employee) -> LeaveRequestRead:
         paper_uploaded=bool(r.paper_attachment_path),
         attachment_uploaded_at=r.attachment_uploaded_at,
         attachment_deadline_at=r.attachment_deadline_at,
+        manager_reviewer_id=r.manager_reviewer_id,
+        manager_reviewer_name=manager_reviewer_name,
+        manager_action_at=r.manager_action_at,
+        manager_notes=r.manager_notes,
         hr_reviewer_id=r.hr_reviewer_id,
         hr_action_at=r.hr_action_at,
         hr_notes=r.hr_notes,
         hr_decision_number=r.hr_decision_number,
         created_at=r.created_at,
     )
+
+
+async def _enrich_reads(
+    db: AsyncSession, rows: list[tuple[LeaveRequest, LeaveType, Employee]]
+) -> list[LeaveRequestRead]:
+    if not rows:
+        return []
+    unit_ids = {emp.org_unit_id for _, _, emp in rows if emp.org_unit_id is not None}
+    mgr_user_ids = {
+        r.manager_reviewer_id for r, _, _ in rows if r.manager_reviewer_id is not None
+    }
+    unit_names: dict[int, str] = {}
+    if unit_ids:
+        u_rows = (
+            await db.execute(
+                select(OrgUnit.id, OrgUnit.name_ar).where(OrgUnit.id.in_(list(unit_ids)))
+            )
+        ).all()
+        unit_names = {uid: name for uid, name in u_rows}
+
+    mgr_names: dict[int, str] = {}
+    if mgr_user_ids:
+        m_rows = (
+            await db.execute(
+                select(User.id, Employee.full_name_spaced, User.phone_number)
+                .outerjoin(Employee, Employee.id == User.employee_id)
+                .where(User.id.in_(list(mgr_user_ids)))
+            )
+        ).all()
+        mgr_names = {uid: (name or phone) for uid, name, phone in m_rows}
+
+    return [
+        to_read(
+            r,
+            lt,
+            emp,
+            org_unit_name=unit_names.get(emp.org_unit_id) if emp.org_unit_id else None,
+            manager_reviewer_name=(
+                mgr_names.get(r.manager_reviewer_id) if r.manager_reviewer_id else None
+            ),
+        )
+        for r, lt, emp in rows
+    ]
 
 
 def _base_select():
@@ -634,7 +706,7 @@ async def upload_paper(
 # ------------------------------------------------------------------ الإلغاء والقرارات
 async def cancel_request(db: AsyncSession, user: User, request_id: int) -> None:
     req = await _own_request(db, user, request_id, lock=True)
-    if req.status not in ("AWAITING_PAPER", "PENDING_HR_APPROVAL"):
+    if req.status not in ("AWAITING_PAPER", "PENDING_MANAGER_APPROVAL", "PENDING_HR_APPROVAL"):
         raise _bad(409, f"لا يمكن إلغاء طلب حالته {req.status}")
     await _release(db, req, user.id, f"إلغاء الطلب رقم {req.id} من الموظف")
     _set_status(db, req, "CANCELLED_BY_EMPLOYEE", user.id, "CANCEL_BY_EMPLOYEE")
@@ -659,7 +731,7 @@ async def hr_decide(
         raise _bad(403, "لا يمكنك اعتماد أو رفض طلبك الشخصي")
     if req.status != "PENDING_HR_APPROVAL":
         raise _bad(409, f"حالة الطلب ({req.status}) لا تسمح بهذا الإجراء")
-    if approve and not req.paper_attachment_path:
+    if approve and not req.paper_attachment_path and req.attachment_deadline_at is not None:
         raise _bad(409, "لا توجد ورقة موقعة مرفوعة لهذا الطلب")
 
     if approve:
@@ -676,7 +748,87 @@ async def hr_decide(
     _set_status(db, req, new_status, actor.id, action, req.hr_notes)
     await db.commit()
 
+async def list_for_manager(
+    db: AsyncSession,
+    actor: User,
+    view: str = "pending",  # pending | approved | rejected | all
+    skip: int = 0,
+    limit: int = 50,
+) -> list[LeaveRequestRead]:
+    """قائمة طلبات فريق المدير: المعلّقة الموجهة إليه حالياً + الطلبات التي سبق أن بتّ فيها تاريخياً."""
+    if actor.employee_id is None:
+        return []
 
+    pending_ids = await pending_request_ids_for_manager(db, actor)
+
+    if view == "pending":
+        if not pending_ids:
+            return []
+        stmt = _base_select().where(LeaveRequest.id.in_(pending_ids))
+    elif view == "approved":
+        stmt = _base_select().where(
+            LeaveRequest.manager_reviewer_id == actor.id,
+            LeaveRequest.status.in_(("PENDING_HR_APPROVAL", "APPROVED", "REJECTED_BY_HR")),
+        )
+    elif view == "rejected":
+        stmt = _base_select().where(
+            LeaveRequest.manager_reviewer_id == actor.id,
+            LeaveRequest.status == "REJECTED_BY_MANAGER",
+        )
+    else:
+        from sqlalchemy import or_
+
+        clauses = [LeaveRequest.manager_reviewer_id == actor.id]
+        if pending_ids:
+            clauses.append(LeaveRequest.id.in_(pending_ids))
+        stmt = _base_select().where(or_(*clauses))
+
+    rows = (
+        await db.execute(stmt.order_by(LeaveRequest.id.desc()).offset(skip).limit(limit))
+    ).all()
+    return await _enrich_reads(db, rows)
+
+
+async def manager_decide(
+    db: AsyncSession,
+    actor: User,
+    request_id: int,
+    approve: bool,
+    notes: str | None,
+) -> None:
+    req = await db.scalar(
+        select(LeaveRequest).where(LeaveRequest.id == request_id).with_for_update()
+    )
+    if req is None:
+        raise _bad(404, "الطلب غير موجود")
+    if actor.employee_id is None or actor.employee_id == req.employee_id:
+        raise _bad(403, "لا يمكنك البتّ في طلبك الشخصي")
+    if req.status != "PENDING_MANAGER_APPROVAL":
+        raise _bad(409, "هذا الطلب لم يعد بانتظار موافقة المدير المباشر")
+
+    # تحقق حي لحظي: هل هذا المستخدم هو المدير المباشر الحالي للموظف (بعد أي نقل أو تغيير مدير)؟
+    if not await is_current_manager_for_request(db, actor, req):
+        raise _bad(
+            403,
+            "ليست لديك صلاحية البتّ في هذا الطلب (ربما نُقل الموظف أو تغيّر مدير الوحدة)",
+        )
+
+    clean_notes = (notes or "").strip() or None
+    req.manager_reviewer_id = actor.id
+    req.manager_action_at = utcnow()
+    req.manager_notes = clean_notes
+
+    if approve:
+        _set_status(
+            db, req, "PENDING_HR_APPROVAL", actor.id, "MANAGER_APPROVE", clean_notes
+        )
+    else:
+        await _release(db, req, actor.id, f"رفض الطلب رقم {req.id} من المدير المباشر")
+        _set_status(
+            db, req, "REJECTED_BY_MANAGER", actor.id, "MANAGER_REJECT", clean_notes
+        )
+
+    await db.commit()
 async def auto_reject_overdue(db: AsyncSession) -> int:
     """يرفض الطلبات التي انتهت مهلة ورقتها. آمن التكرار ويصلح لـ Celery Beat."""
     total = 0

@@ -10,17 +10,17 @@ from app.core.security import (
     verify_totp,
 )
 from app.models import User
-from app.services.users import is_privileged
+from app.services.users import requires_2fa
 
 SETUP_TTL_SECONDS = 600
 
 
 def begin_setup(user: User) -> dict:
-    if not is_privileged(user):
+    if not requires_2fa(user):
         raise HTTPException(
             status_code=403,
-            detail="المصادقة الثنائية مخصصة لحسابات الإدارة والموارد البشرية",
-        )
+            detail="المصادقة الثنائية مخصصة لحسابات الإدارة والمدراء والموارد البشرية",
+    )
     if user.require_google_auth:
         raise HTTPException(
             status_code=400,

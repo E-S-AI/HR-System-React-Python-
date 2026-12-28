@@ -17,6 +17,7 @@ from app.schemas.leave_request import (
     LeaveRequestCreate,
     LeaveRequestRead,
     RejectRequest,
+    ManagerApproveRequest,
 )
 from app.services import leave_requests as svc
 
@@ -24,6 +25,7 @@ router = APIRouter(prefix="/leave-requests", tags=["leave-requests"])
 
 hr_or_admin = require_roles("CENTRAL_ADMIN", "CENTRAL_HR", "DIRECTORATE_HR")
 admin_only = require_roles("CENTRAL_ADMIN")
+manager_role = require_roles("MANAGER", "CENTRAL_ADMIN")
 PAPER_TYPES = {".jpg": "image/jpeg", ".png": "image/png", ".pdf": "application/pdf"}
 
 
@@ -103,6 +105,39 @@ async def expire_overdue(
 ):
     return ExpireResult(rejected=await svc.auto_reject_overdue(db))
 
+@router.get("/team", response_model=list[LeaveRequestRead])
+async def team_requests(
+    view: str = Query("pending", description="pending | approved | rejected | all"),
+    skip: int = 0,
+    limit: int = Query(50, le=200),
+    db: AsyncSession = Depends(get_db),
+    actor: User = Depends(manager_role),
+):
+    if view not in ("pending", "approved", "rejected", "all"):
+        view = "pending"
+    return await svc.list_for_manager(db, actor, view, skip, limit)
+
+
+@router.post("/{request_id}/manager-approve", response_model=LeaveRequestRead)
+async def manager_approve(
+    request_id: int,
+    data: ManagerApproveRequest,
+    db: AsyncSession = Depends(get_db),
+    actor: User = Depends(manager_role),
+):
+    await svc.manager_decide(db, actor, request_id, True, data.notes)
+    return await svc.fetch_read(db, request_id)
+
+
+@router.post("/{request_id}/manager-reject", response_model=LeaveRequestRead)
+async def manager_reject(
+    request_id: int,
+    data: RejectRequest,
+    db: AsyncSession = Depends(get_db),
+    actor: User = Depends(manager_role),
+):
+    await svc.manager_decide(db, actor, request_id, False, data.notes)
+    return await svc.fetch_read(db, request_id)
 
 @router.get("/{request_id}", response_model=LeaveRequestRead)
 async def get_one(

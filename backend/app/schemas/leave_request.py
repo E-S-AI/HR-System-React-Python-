@@ -62,6 +62,11 @@ class LeaveRequestRead(BaseModel):
     paper_uploaded: bool
     attachment_uploaded_at: datetime | None
     attachment_deadline_at: datetime | None
+    org_unit_name: str | None = None
+    manager_reviewer_id: int | None = None
+    manager_reviewer_name: str | None = None
+    manager_action_at: datetime | None = None
+    manager_notes: str | None = None
     hr_reviewer_id: int | None
     hr_action_at: datetime | None
     hr_notes: str | None
@@ -89,6 +94,13 @@ class ApproveRequest(BaseModel):
     def blank_notes(cls, v):
         return _blank(v)
 
+class ManagerApproveRequest(BaseModel):
+    notes: str | None = Field(default=None, max_length=1000)
+
+    @field_validator("notes", mode="before")
+    @classmethod
+    def blank_notes(cls, v):
+        return _blank(v)
 
 class RejectRequest(BaseModel):
     notes: str = Field(min_length=3, max_length=1000)

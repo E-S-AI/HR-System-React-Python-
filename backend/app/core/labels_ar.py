@@ -12,6 +12,8 @@ STATUS_LABELS_AR = {
     "REJECTED_PAST_72H_DATE": "مرفوض: التاريخ أقدم من 72 ساعة",
     "AUTO_REJECTED_72H_NO_PAPER": "مرفوض آلياً: لم تُرفع الورقة خلال 72 ساعة",
     "CANCELLED_BY_EMPLOYEE": "ملغى من الموظف",
+    "PENDING_MANAGER_APPROVAL": "بانتظار موافقة المدير المباشر",
+    "REJECTED_BY_MANAGER": "مرفوض من المدير المباشر",
 }
 
 # Leave approval log action types
@@ -23,6 +25,9 @@ ACTION_LABELS_AR = {
     "HR_DIRECT_DECISION": "قرار مباشر من الموارد البشرية",
     "AUTO_REJECT_72H": "رفض آلي بعد 72 ساعة",
     "CANCEL_BY_EMPLOYEE": "إلغاء من الموظف",
+    "MANAGER_APPROVE": "موافقة المدير المباشر",
+    "MANAGER_REJECT": "رفض المدير المباشر",
+    "AUTO_ESCALATE_NO_MANAGER": "تصعيد تلقائي للموارد البشرية",
 }
 
 # Employee assignment action types (EmployeeAssignment.action_type)
@@ -113,6 +118,7 @@ CHANGE_FIELD_LABELS_AR.update(
         "qualification": "مؤهل علمي",
         "training": "دورة تدريبية",
         "formatted_serial": "الرقم التسلسلي",
+        "org_manager": "إدارة الوحدة التنظيمية",
     }
 )
 
@@ -175,6 +181,7 @@ AUDIT_ACTION_LABELS_AR = {
     "ANNUAL_GRANT_RUN": "تشغيل المنح السنوي للأرصدة",
     "AUTO_REJECT_72H_RUN": "رفض آلي للطلبات المتجاوزة 72 ساعة",
     "EMPLOYEE_CODE_REGENERATE": "إلغاء وإعادة توليد كود موظف",
+    "ORG_MANAGER_ASSIGN": "تعيين/تغيير مدير وحدة تنظيمية",
 }
 
 

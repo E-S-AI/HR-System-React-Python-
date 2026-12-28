@@ -45,6 +45,7 @@ ROLES = [
     ("CENTRAL_HR", "موارد بشرية مركزية"),
     ("DIRECTORATE_HR", "موارد بشرية مديرية"),
     ("EMPLOYEE", "موظف"),
+    ("MANAGER", "مدير وحدة / موافق مباشر"),
 ]
 
 PAPER = "EMPLOYEE_PAPER_THEN_HR"
