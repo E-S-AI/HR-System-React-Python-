@@ -859,6 +859,7 @@ _STATUS_AR = {
 _PENDING_LEAVE_AR = {
     "AWAITING_PAPER": "يوجد طلب إجازة بانتظار المرفق الورقي",
     "PENDING_HR_APPROVAL": "يوجد طلب إجازة بانتظار موافقة HR",
+    "PENDING_HR_APPROVAL": "يوجد طلب إجازة بانتظار موافقة HR",
 }
 
 

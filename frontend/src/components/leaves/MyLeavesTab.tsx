@@ -244,36 +244,70 @@ export function MyLeavesTab({ employeeId }: MyLeavesTabProps) {
           <p className="text-xs text-slate-500">لا توجد أرصدة لهذا العام بعد.</p>
         )}
 
-        {currentYearBalances.length > 0 && (
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {currentYearBalances.map((bal) => {
-              const days = Math.floor(bal.remaining_minutes / bal.minutes_per_day);
-              const remainMin = bal.remaining_minutes % bal.minutes_per_day;
-              const hours = Math.floor(remainMin / 60);
-              const mins = remainMin % 60;
+        {currentYearBalances.map((bal) => {
+           const mpd = bal.minutes_per_day || 480;
+           const safeRem = Math.max(0, bal.remaining_minutes);
+           const days = Math.floor(safeRem / mpd);
+           const remainMin = safeRem % mpd;
+           const hours = Math.floor(remainMin / 60);
+           const mins = remainMin % 60;
 
-              return (
-                <div
-                  key={bal.id}
-                  className="p-4 border border-[#BBA168]/30 rounded-xl bg-[#FAF7F0] space-y-2"
-                >
-                  <div className="text-sm font-bold text-[#0B2E25]">
-                    {bal.leave_type_name_ar}
-                  </div>
-                  <div className="text-lg font-extrabold text-[#9E824C]">
-                    {days} يوم {hours > 0 && `· ${hours} ساعة`}{' '}
-                    {mins > 0 && `· ${mins} دقيقة`}
-                  </div>
-                  <div className="text-xs text-slate-600 space-y-0.5">
-                    <div>• المستحق: {bal.entitled_minutes} دقيقة</div>
-                    <div>• المستخدم: {bal.used_minutes} دقيقة</div>
-                    <div>• المحجوز: {bal.reserved_minutes} دقيقة</div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
+           const monthlyMin = bal.monthly_accrual_minutes ?? Math.round(bal.entitled_minutes / 12);
+           const mDays = Math.floor(monthlyMin / mpd);
+           const mHours = Math.round((monthlyMin % mpd) / 60);
+           const annualDays = (bal.entitled_minutes / mpd).toFixed(1);
+           const isCumulative = bal.accrual_mode !== 'ANNUAL_UPFRONT';
+
+           return (
+             <div
+               key={bal.id}
+               className="p-4 border border-[#BBA168]/40 rounded-xl bg-[#FAF7F0] space-y-2"
+             >
+               <div className="flex items-center justify-between gap-2">
+                 <span className="text-sm font-bold text-[#0B2E25]">
+                   {bal.leave_type_name_ar}
+                 </span>
+                 <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#0B2E25] text-[#CEB682]">
+                   {isCumulative ? 'تراكمي شهري' : 'سنوي كامل'}
+                 </span>
+               </div>
+
+               <div>
+                 <div className="text-[11px] text-slate-500 font-semibold">
+                   المتاح للسحب حتى اليوم:
+                 </div>
+                 <div className="text-lg font-extrabold text-[#9E824C]">
+                   {days} يوم {hours > 0 && `· ${hours} ساعة`}{' '}
+                   {mins > 0 && `· ${mins} دقيقة`}
+                 </div>
+               </div>
+
+               {bal.is_unlocked === false && bal.unlock_date && (
+                 <div className="p-2 rounded-lg bg-amber-50 border border-amber-300 text-[11px] font-bold text-amber-900">
+                   يُفتح طلب الإجازات بتاريخ: <span dir="ltr">{bal.unlock_date}</span>
+                 </div>
+               )}
+
+               <div className="text-xs text-slate-600 space-y-0.5 pt-1 border-t border-[#BBA168]/25">
+                 {isCumulative && (
+                   <div>
+                     • التراكم الشهري: {mDays} يوم{mHours > 0 ? ` و${mHours} ساعة` : ''} (
+                     {monthlyMin} د/شهر)
+                   </div>
+                 )}
+                 <div>
+                   • المتراكم حتى اليوم: {bal.accrued_minutes ?? bal.entitled_minutes} دقيقة (من سقف {annualDays} يوم سنوياً)
+                 </div>
+                 <div>
+                   • المستخدم: {bal.used_minutes} دقيقة • المحجوز: {bal.reserved_minutes} دقيقة
+                 </div>
+                 <div className="text-[11px] text-slate-400">
+                   (اليوم الوظيفي = {mpd / 60} ساعات / {mpd} دقيقة)
+                 </div>
+               </div>
+             </div>
+           );
+         })}
       </div>
 
       {/* Requests Section */}

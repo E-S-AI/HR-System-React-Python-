@@ -39,6 +39,7 @@ const ROLE_LABELS_AR: Record<string, string> = {
   CENTRAL_ADMIN: 'مسؤول النظام',
   CENTRAL_HR: 'موارد بشرية مركزية',
   DIRECTORATE_HR: 'موارد بشرية فرعية',
+  MANAGER: 'مدير وحدة / موافق مباشر',
   EMPLOYEE: 'موظف',
 };
 
@@ -506,6 +507,7 @@ export function UsersScopesTab() {
                 <option value="">كل الأدوار</option>
                 <option value="CENTRAL_ADMIN">مسؤول النظام</option>
                 <option value="CENTRAL_HR">موارد بشرية مركزية</option>
+                <option value="MANAGER">مدير وحدة / موافق مباشر</option>
                 <option value="DIRECTORATE_HR">موارد بشرية فرعية</option>
                 <option value="EMPLOYEE">موظف</option>
               </select>
