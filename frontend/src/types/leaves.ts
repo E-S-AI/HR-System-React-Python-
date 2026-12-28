@@ -128,10 +128,16 @@ export interface BalanceRead {
   service_years_snapshot: number;
   minutes_per_day: number;
   entitled_minutes: number;
+  accrued_minutes?: number;
+  accrued_days?: number;
+  monthly_accrual_minutes?: number;
   used_minutes: number;
   reserved_minutes: number;
   remaining_minutes: number;
   remaining_days: number;
+  accrual_mode?: 'MONTHLY_CUMULATIVE' | 'ANNUAL_UPFRONT' | string;
+  is_unlocked?: boolean;
+  unlock_date?: string | null;
 }
 
 export interface TransactionRead {

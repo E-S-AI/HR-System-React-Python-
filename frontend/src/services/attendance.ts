@@ -227,3 +227,59 @@ export async function fetchNoPunch72hAlerts(params?: {
   });
   return res.data;
 }
+
+// ============= EMPLOYEE SELF-SERVICE ATTENDANCE =============
+
+export interface MyAttendanceSummary {
+  total_records: number;
+  present_days: number;
+  absent_days: number;
+  late_count: number;
+  total_late_minutes: number;
+  early_leave_count: number;
+  total_early_leave_minutes: number;
+  missing_punch_count: number;
+  on_leave_days: number;
+  on_mission_days: number;
+}
+
+export interface MyAttendanceResponse {
+  date_from: string;
+  date_to: string;
+  last_api_sync_at: string | null;
+  summary: MyAttendanceSummary;
+  records: AttendanceRecordRead[];
+}
+
+export async function fetchMyAttendance(params?: {
+  date_from?: string;
+  date_to?: string;
+}): Promise<MyAttendanceResponse> {
+  const clean: Record<string, string> = {};
+  if (params?.date_from) clean.date_from = params.date_from;
+  if (params?.date_to) clean.date_to = params.date_to;
+  const res = await api.get<MyAttendanceResponse>('/attendance/me', { params: clean });
+  return res.data;
+}
+
+export async function downloadMyAttendanceReport(
+  dateFrom: string,
+  dateTo: string
+): Promise<void> {
+  try {
+    const res = await api.get<Blob>('/attendance/me/report.xlsx', {
+      params: { date_from: dateFrom, date_to: dateTo },
+      responseType: 'blob',
+    });
+    const blobUrl = window.URL.createObjectURL(res.data);
+    const link = document.createElement('a');
+    link.href = blobUrl;
+    link.download = `my_attendance_${dateFrom}_${dateTo}.xlsx`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.URL.revokeObjectURL(blobUrl);
+  } catch (err) {
+    throw new Error(await extractAttendanceBlobError(err));
+  }
+}

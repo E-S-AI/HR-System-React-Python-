@@ -15,6 +15,8 @@ import { LeavesPage } from './pages/LeavesPage';
 import { AttendancePage } from './pages/AttendancePage';
 import { SchedulesHolidaysPage } from './pages/SchedulesHolidaysPage';
 import { AdminSecurityPage } from './pages/AdminSecurityPage';
+import { DocumentsPage } from './pages/DocumentsPage';
+import { MyAttendancePage } from './pages/MyAttendancePage';
 
 function ProtectedRoute({ children }: { children: ReactNode }) {
   const { isAuthenticated, isLoading } = useAuth();
@@ -39,7 +41,6 @@ function ProtectedRoute({ children }: { children: ReactNode }) {
 
 const HR_ROLES = ['CENTRAL_ADMIN', 'CENTRAL_HR', 'DIRECTORATE_HR'];
 
-/** توجيه الصفحة الرئيسية حسب الدور: لوحة القيادة للـ HR/الإدارة، وبوابة الإجازات للموظف العادي */
 function HomeRoute() {
   const { hasRole } = useAuth();
   if (!hasRole(...HR_ROLES)) {
@@ -48,7 +49,6 @@ function HomeRoute() {
   return <DashboardPage />;
 }
 
-/** حارس صلاحيات: يمنع الوصول المباشر عبر الرابط لأي شاشة غير مصرّح بها */
 function RoleGuard({
   roles,
   children,
@@ -128,6 +128,8 @@ export default function App() {
                 }
               />
               <Route path="leaves" element={<LeavesPage />} />
+              <Route path="my-attendance" element={<MyAttendancePage />} />
+              <Route path="documents" element={<DocumentsPage />} />
               <Route
                 path="attendance"
                 element={

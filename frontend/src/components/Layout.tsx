@@ -9,6 +9,7 @@ import {
   Clock4,
   ShieldCheck,
   FileSpreadsheet,
+  BookOpenText,
   LogOut,
   Menu,
   X,
@@ -26,6 +27,7 @@ interface NavItem {
   branchLabel?: string;
   icon: typeof LayoutDashboard;
   roles: string[];
+  requiresEmployee?: boolean;
 }
 
 const HR_ROLES = ['CENTRAL_ADMIN', 'CENTRAL_HR', 'DIRECTORATE_HR'];
@@ -64,6 +66,19 @@ const NAV_ITEMS: NavItem[] = [
     roles: [...HR_ROLES, 'EMPLOYEE'],
   },
   {
+    to: '/my-attendance',
+    label: 'تقرير بصمتي',
+    icon: Fingerprint,
+    roles: [...HR_ROLES, 'EMPLOYEE'],
+    requiresEmployee: true,
+  },
+  {
+    to: '/documents',
+    label: 'السياسات والقرارات والتعاميم',
+    icon: BookOpenText,
+    roles: [...HR_ROLES, 'EMPLOYEE'],
+  },
+  {
     to: '/attendance',
     label: 'الحضور والبصمة الذكية',
     icon: Fingerprint,
@@ -71,7 +86,7 @@ const NAV_ITEMS: NavItem[] = [
   },
   {
     to: '/schedules-holidays',
-    label: 'أوقات الدوام والعطل الرسمية',
+    label: 'أوقات الدوام والعطل والسياسة',
     icon: Clock4,
     roles: ['CENTRAL_ADMIN', 'CENTRAL_HR'],
   },
@@ -90,33 +105,39 @@ export function Layout() {
   const navigate = useNavigate();
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
-  const visibleNavItems = NAV_ITEMS.filter((item) => hasRole(...item.roles));
+  const hasEmployeeProfile = user?.employee_id !== null && user?.employee_id !== undefined;
+  const visibleNavItems = NAV_ITEMS.filter(
+    (item) =>
+      hasRole(...item.roles) && (!item.requiresEmployee || hasEmployeeProfile)
+  );
   const primaryRole = user?.roles?.[0] || 'EMPLOYEE';
+  const isStaff = hasRole(...HR_ROLES);
   const isBranchOnly = !hasRole('CENTRAL_ADMIN', 'CENTRAL_HR') && hasRole('DIRECTORATE_HR');
 
   const handleLogout = () => {
-    const isStaff = hasRole(...HR_ROLES);
     logout();
     navigate(isStaff ? '/admin/login' : '/login', { replace: true });
   };
 
   return (
     <div className="min-h-screen flex bg-[#F8F7F3] text-[#0B2E25]" dir="rtl">
-      {/* خلفية معتمة للموبايل */}
       {sidebarOpen && (
         <div
-          className="fixed inset-0 z-30 bg-black/50 lg:hidden"
+          className="fixed inset-0 z-40 bg-black/50 lg:hidden"
           onClick={() => setSidebarOpen(false)}
         />
       )}
 
-      {/* القائمة الجانبية الرسمية باللون الأخضر الزمردي الداكن والخط الذهبي */}
+      {/* القائمة الجانبية */}
       <aside
-        className={`fixed inset-y-0 right-0 z-40 w-72 bg-[#0B2E25] text-white border-l-2 border-[#BBA168] flex flex-col transition-transform duration-200 lg:static lg:translate-x-0 ${
+        style={{
+          paddingTop: 'env(safe-area-inset-top)',
+          paddingBottom: 'env(safe-area-inset-bottom)',
+        }}
+        className={`fixed inset-y-0 right-0 z-50 w-72 bg-[#0B2E25] text-white border-l-2 border-[#BBA168] flex flex-col transition-transform duration-200 lg:static lg:translate-x-0 ${
           sidebarOpen ? 'translate-x-0' : 'translate-x-full'
         }`}
       >
-        {/* رأس القائمة الجانبية بالشعار الرسمي الموحد */}
         <div className="p-4 border-b border-[#BBA168]/25 bg-[#061F18]/60 space-y-2.5">
           <div className="flex items-start justify-between gap-2">
             <div className="flex-1 flex justify-center">
@@ -125,7 +146,8 @@ export function Layout() {
             <button
               type="button"
               onClick={() => setSidebarOpen(false)}
-              className="lg:hidden text-[#CEB682] hover:text-white p-1"
+              className="lg:hidden text-[#CEB682] hover:text-white p-1.5 rounded-lg bg-white/10"
+              aria-label="إغلاق القائمة"
             >
               <X className="w-5 h-5" />
             </button>
@@ -135,7 +157,6 @@ export function Layout() {
           </p>
         </div>
 
-        {/* روابط التنقل حسب الصلاحيات */}
         <nav className="flex-1 p-3 space-y-1.5 overflow-y-auto">
           {visibleNavItems.map((item) => {
             const Icon = item.icon;
@@ -163,7 +184,6 @@ export function Layout() {
           })}
         </nav>
 
-        {/* تذييل القائمة الجانبية: معلومات المستخدم */}
         <div className="p-4 border-t border-[#BBA168]/25 bg-[#061F18]/60 space-y-3">
           <div className="flex items-center gap-3">
             <div className="w-9 h-9 rounded-full bg-[#114235] border border-[#BBA168] flex items-center justify-center text-[#CEB682]">
@@ -191,40 +211,41 @@ export function Layout() {
 
       {/* منطقة المحتوى الرئيسية */}
       <div className="flex-1 flex flex-col min-w-0 min-h-screen relative">
-        {/* العلامة المائية للشعار في خلفية جميع الصفحات الداخلية */}
         <MinistryWatermark />
 
-        {/* الشريط العلوي (Topbar) */}
-        <header className="h-20 bg-white/95 backdrop-blur-xs border-b-2 border-[#BBA168]/40 px-6 flex items-center justify-between sticky top-0 z-20 shadow-xs">
-          <div className="flex items-center gap-4">
+        {/* الشريط العلوي مع احترام المسافة الآمنة للـ Dynamic Island في iOS */}
+        <header
+          style={{ paddingTop: 'max(0.5rem, env(safe-area-inset-top))' }}
+          className="bg-white/95 backdrop-blur-xs border-b-2 border-[#BBA168]/40 px-4 sm:px-6 pb-2.5 flex items-center justify-between sticky top-0 z-20 shadow-xs"
+        >
+          <div className="flex items-center gap-3">
             <button
               type="button"
               onClick={() => setSidebarOpen(true)}
-              className="lg:hidden p-2 rounded-lg text-[#0B2E25] hover:bg-[#F4EFE2]"
+              className="lg:hidden p-2 rounded-xl bg-[#FAF7F0] border border-[#BBA168]/60 text-[#0B2E25] hover:bg-[#F4EFE2] active:scale-95 transition"
+              aria-label="فتح القائمة"
             >
-              <Menu className="w-6 h-6" />
+              <Menu className="w-5 h-5" />
             </button>
             <BrandLogo variant="light" size="sm" />
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 sm:gap-3">
             {user?.governorate_code && (
               <span className="hidden sm:inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-[#F4EFE2] text-[#0B2E25] border border-[#BBA168]">
                 النطاق: {user.governorate_code}
               </span>
             )}
-            <span className="inline-flex items-center px-3.5 py-1 rounded-full text-xs font-bold bg-[#0B2E25] text-[#CEB682] border border-[#BBA168]">
+            <span className="inline-flex items-center px-3 py-1 rounded-full text-[11px] sm:text-xs font-bold bg-[#0B2E25] text-[#CEB682] border border-[#BBA168]">
               {getLabel('roles', primaryRole)}
             </span>
           </div>
         </header>
 
-        {/* محتوى الصفحة */}
-        <main className="relative z-10 flex-1 p-6 max-w-7xl w-full mx-auto">
+        <main className="relative z-10 flex-1 p-4 sm:p-6 max-w-7xl w-full mx-auto">
           <Outlet />
         </main>
 
-        {/* التذييل الرسمي بالزخرفة الهندسية في جميع الصفحات الداخلية */}
         <MinistryFooter />
       </div>
     </div>
