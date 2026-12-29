@@ -21,7 +21,8 @@ class Settings(BaseSettings):
     attendance_api_department_id: int | None = None
     attendance_api_direct_only: bool = False
     attendance_api_verify_ssl: bool = True
-    attendance_sync_enabled: bool = False
+    attendance_sync_enabled: bool = True
+    attendance_sync_interval_minutes: int = 10
     attendance_sync_lookback_days: int = 2
 
     @field_validator("attendance_api_department_id", "attendance_api_token", mode="before")

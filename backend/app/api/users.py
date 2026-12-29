@@ -6,12 +6,16 @@ from app.api.deps import require_roles
 from app.core.database import get_db
 from app.models import Employee, User
 from app.schemas.user import (
+    BulkUserCreateRequest,
+    BulkUserCreateResult,
     PasswordReset,
+    PhoneUpdate,
     PinResetResponse,
     StaffCreate,
     StatusUpdate,
     UserCreate,
     UserCreated,
+    UserDeleteResult,
     UserRead,
 )
 from app.services import users as svc
@@ -71,6 +75,16 @@ async def create_staff(
     )
 
 
+@router.post("/bulk-create", response_model=BulkUserCreateResult)
+async def bulk_create_accounts(
+    data: BulkUserCreateRequest,
+    db: AsyncSession = Depends(get_db),
+    actor: User = Depends(hr_or_admin),
+):
+    """إنشاء حسابات دفعة واحدة لكل الموظفين النشطين بلا حساب ضمن النطاق (مع معاينة وتصدير Excel)."""
+    return await svc.bulk_create_employee_accounts(db, actor, data)
+
+
 @router.get("", response_model=list[UserRead])
 async def list_users(
     skip: int = 0,
@@ -86,6 +100,7 @@ async def list_users(
     stmt = (
         select(User, Employee.full_name_spaced, Employee.employee_code)
         .outerjoin(Employee, User.employee_id == Employee.id)
+        .where(~User.phone_number.startswith("del_"))
         .order_by(User.id)
     )
     scope = await get_scope(db, actor)
@@ -108,6 +123,29 @@ async def list_users(
 
     rows = (await db.execute(stmt.offset(skip).limit(limit))).all()
     return [to_read(u, emp_name, emp_code) for u, emp_name, emp_code in rows]
+
+
+@router.patch("/{user_id}/phone", response_model=UserRead)
+async def update_phone(
+    user_id: int,
+    data: PhoneUpdate,
+    db: AsyncSession = Depends(get_db),
+    actor: User = Depends(hr_or_admin),
+):
+    user, emp_name, emp_code = await svc.update_phone(
+        db, actor, user_id, data.phone_number, data.sync_employee_phone
+    )
+    return to_read(user, emp_name, emp_code)
+
+
+@router.delete("/{user_id}", response_model=UserDeleteResult)
+async def delete_user(
+    user_id: int,
+    db: AsyncSession = Depends(get_db),
+    actor: User = Depends(hr_or_admin),
+):
+    mode, message = await svc.delete_account(db, actor, user_id)
+    return UserDeleteResult(id=user_id, mode=mode, message=message)
 
 
 @router.post("/{user_id}/reset-password", status_code=204)

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useAuth } from '../context/AuthContext';
 import {
   getCachedOrgUnitJobTitles,
   type OrgUnitJobTitle,
@@ -20,11 +21,14 @@ export function JobTitleCascadeInput({
   orgUnitId,
   value,
   onChange,
-  label = 'المسمى الوظيفي',
+  label = 'مسمى العمل',
   className = 'w-full px-3 py-2 rounded-xl border border-slate-300 focus:border-[#0B2E25] focus:ring-2 focus:ring-[#BBA168]/30 outline-none text-xs font-semibold bg-white',
   labelClassName = 'block text-[11px] font-bold text-[#0B2E25] mb-1',
   disabled = false,
 }: JobTitleCascadeInputProps) {
+  const { hasRole } = useAuth();
+  const isAdmin = hasRole('CENTRAL_ADMIN');
+
   const [allTitles, setAllTitles] = useState<OrgUnitJobTitle[]>([]);
   const [customMode, setCustomMode] = useState(false);
 
@@ -48,24 +52,22 @@ export function JobTitleCascadeInput({
     );
   }, [allTitles, orgUnitId, value]);
 
-  // إذا كان للموظف مسمى غير موجود في قائمة الوحدة الحالية، نبقيه قابلاً للاختيار والتعديل
   const isLegacyOrCustomValue = Boolean(
     value && unitTitles.length > 0 && !unitTitles.some((t) => t.title_ar === value)
   );
 
-  // العودة تلقائياً لوضع القائمة عند تغيير الوحدة إذا كان الحقل فارغاً
   useEffect(() => {
-    if (!value) {
+    if (!value || !isAdmin) {
       setCustomMode(false);
     }
-  }, [orgUnitId, value]);
+  }, [orgUnitId, value, isAdmin]);
 
-  if (unitTitles.length === 0 || customMode) {
+  if (unitTitles.length === 0 || (isAdmin && customMode)) {
     return (
       <div>
         <div className="flex items-center justify-between gap-2 mb-1">
           <label className={labelClassName.replace('mb-1', '')}>{label}</label>
-          {unitTitles.length > 0 && customMode && (
+          {isAdmin && unitTitles.length > 0 && customMode && (
             <button
               type="button"
               onClick={() => setCustomMode(false)}
@@ -83,8 +85,8 @@ export function JobTitleCascadeInput({
           onChange={(e) => onChange(e.target.value)}
           placeholder={
             orgUnitId
-              ? 'اكتب المسمى الوظيفي...'
-              : 'اختر الوحدة التنظيمية لعرض المسميات، أو اكتب يدوياً'
+              ? 'لا توجد مسميات مقيّدة لهذه الوحدة بعد — اكتب مسمى العمل...'
+              : 'اختر الوحدة التنظيمية لعرض مسميات العمل المعتمدة'
           }
           className={className}
         />
@@ -100,7 +102,7 @@ export function JobTitleCascadeInput({
         value={value}
         onChange={(e) => {
           const picked = e.target.value;
-          if (picked === CUSTOM_SENTINEL) {
+          if (isAdmin && picked === CUSTOM_SENTINEL) {
             setCustomMode(true);
             onChange('');
           } else {
@@ -110,7 +112,7 @@ export function JobTitleCascadeInput({
         }}
         className={className}
       >
-        <option value="">— اختر المسمى الوظيفي ({unitTitles.length}) —</option>
+        <option value="">— اختر مسمى العمل ({unitTitles.length}) —</option>
         {isLegacyOrCustomValue && (
           <option value={value}>{value} (حالي / خارج الدليل)</option>
         )}
@@ -120,7 +122,9 @@ export function JobTitleCascadeInput({
             {!t.is_active ? ' (موقوف)' : ''}
           </option>
         ))}
-        <option value={CUSTOM_SENTINEL}>+ إدخال مسمى وظيفي مخصص...</option>
+        {isAdmin && (
+          <option value={CUSTOM_SENTINEL}>+ إدخال مسمى عمل مخصص...</option>
+        )}
       </select>
     </div>
   );

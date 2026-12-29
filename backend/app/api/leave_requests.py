@@ -2,7 +2,7 @@ from datetime import date
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -25,6 +25,7 @@ router = APIRouter(prefix="/leave-requests", tags=["leave-requests"])
 
 hr_or_admin = require_roles("CENTRAL_ADMIN", "CENTRAL_HR", "DIRECTORATE_HR")
 admin_only = require_roles("CENTRAL_ADMIN")
+central_only = require_roles("CENTRAL_ADMIN", "CENTRAL_HR")
 manager_role = require_roles("MANAGER", "CENTRAL_ADMIN")
 PAPER_TYPES = {".jpg": "image/jpeg", ".png": "image/png", ".pdf": "application/pdf"}
 
@@ -104,6 +105,28 @@ async def expire_overdue(
     db: AsyncSession = Depends(get_db), _: User = Depends(admin_only)
 ):
     return ExpireResult(rejected=await svc.auto_reject_overdue(db))
+
+
+@router.get("/export.xlsx")
+async def export_leave_requests(
+    employee_id: int | None = None,
+    status: str | None = None,
+    leave_type_code: str | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    db: AsyncSession = Depends(get_db),
+    actor: User = Depends(central_only),
+):
+    """تصدير سجل الإجازات والمهمات بصيغة Excel — حصراً لمسؤول النظام المركزي والموارد البشرية المركزية."""
+    content = await svc.build_leave_requests_export(
+        db, actor, employee_id, status, leave_type_code, date_from, date_to
+    )
+    fname = f"leaves_export_{date.today().isoformat()}.xlsx"
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename={fname}"},
+    )
 
 @router.get("/team", response_model=list[LeaveRequestRead])
 async def team_requests(

@@ -39,6 +39,7 @@ function normalizePayloadDigits(value: unknown): unknown {
 
 export const api = axios.create({
   baseURL: API_BASE_URL,
+  timeout: 30000,
   headers: {
     'Content-Type': 'application/json',
   },
@@ -47,7 +48,6 @@ export const api = axios.create({
 api.interceptors.request.use((config) => {
   const token = localStorage.getItem('hrms_token');
   if (token && config.headers) {
-    // لا تستبدل ترويسة Authorization إذا كان الطلب يمرّر توكن خاصاً به (مثل enrollToken لتفعيل 2FA)
     const existingAuth =
       config.headers.get?.('Authorization') ??
       config.headers.Authorization ??
@@ -88,36 +88,114 @@ export interface ApiFieldError {
   message: string;
 }
 
-/** استخراج رسالة الخطأ العربية الموحدة من ردود السيرفر (401/403/404/422/500) */
+const ARABIC_CHAR_RE = /[؀-ۿ]/;
+const FORBIDDEN_TECH_PATTERNS = [
+  /traceback/i,
+  /sqlalchemy/i,
+  /psycopg/i,
+  /asyncpg/i,
+  /backend/i,
+  /localhost/i,
+  /127\.0\.0\.1/,
+  /:8000/,
+  /econn/i,
+  /axios/i,
+  /network error/i,
+  /request failed with status/i,
+  /timeout of \d+/i,
+  /<!doctype/i,
+  /<html/i,
+  /typeerror/i,
+  /referenceerror/i,
+  /syntaxerror/i,
+];
+
+function isSafeArabicMessage(msg: unknown): msg is string {
+  if (typeof msg !== 'string') return false;
+  const trimmed = msg.trim();
+  if (!trimmed || trimmed.length > 500) return false;
+  if (!ARABIC_CHAR_RE.test(trimmed)) return false;
+  return !FORBIDDEN_TECH_PATTERNS.some((re) => re.test(trimmed));
+}
+
+function statusFallbackMessage(status?: number): string {
+  if (!status) {
+    return 'الخدمة غير متاحة مؤقتاً، يرجى المحاولة بعد قليل.';
+  }
+  if (status === 400) return 'تعذّر تنفيذ الطلب، يرجى التحقق من البيانات المدخلة.';
+  if (status === 401) return 'انتهت جلستك أو بيانات الدخول غير صحيحة، يرجى تسجيل الدخول مجدداً.';
+  if (status === 403) return 'ليست لديك صلاحية لتنفيذ هذا الإجراء.';
+  if (status === 404) return 'العنصر المطلوب غير موجود أو تم حذفه.';
+  if (status === 409) return 'يوجد تعارض مع بيانات مسجلة مسبقاً.';
+  if (status === 413) return 'حجم الملف المرفق أكبر من الحد المسموح به.';
+  if (status === 422) return 'يرجى التحقق من صحة البيانات المدخلة والمحاولة مرة أخرى.';
+  if (status === 423) return 'الحساب مقفل مؤقتاً، يرجى المحاولة لاحقاً أو مراجعة الموارد البشرية.';
+  if (status === 429) return 'تم إرسال عدد كبير من الطلبات، يرجى الانتظار قليلاً ثم المحاولة.';
+  if (status === 502 || status === 503 || status === 504) {
+    return 'النظام قيد التحديث أو غير متاح مؤقتاً، يرجى المحاولة بعد لحظات.';
+  }
+  if (status >= 500) {
+    return 'حدث خلل مؤقت في النظام، يرجى المحاولة مرة أخرى لاحقاً.';
+  }
+  return 'تعذّر إتمام العملية، يرجى المحاولة مرة أخرى.';
+}
+
+/** استخراج رسالة خطأ عربية واضحة ومهذّبة للمستخدم دون تسريب أي تفاصيل تقنية */
 export function extractErrorMessage(err: unknown): {
   summary: string;
   fieldErrors: ApiFieldError[];
 } {
   if (axios.isAxiosError(err)) {
-    const data = err.response?.data as
+    const status = err.response?.status;
+
+    if (err.code === 'ECONNABORTED' || err.code === 'ETIMEDOUT') {
+      return {
+        summary: 'استغرق الطلب وقتاً أطول من المعتاد، يرجى المحاولة مرة أخرى.',
+        fieldErrors: [],
+      };
+    }
+
+    if (!err.response) {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return {
+          summary: 'لا يوجد اتصال بالإنترنت حالياً، يرجى التحقق من الشبكة والمحاولة مرة أخرى.',
+          fieldErrors: [],
+        };
+      }
+      return {
+        summary: 'تعذّر الاتصال بالخدمة حالياً، يرجى المحاولة مرة أخرى بعد لحظات.',
+        fieldErrors: [],
+      };
+    }
+
+    const data = err.response.data as
       | { detail?: string | Array<{ msg?: string }>; errors?: ApiFieldError[] }
       | undefined;
 
     const fieldErrors = Array.isArray(data?.errors) ? data.errors : [];
 
-    if (typeof data?.detail === 'string' && data.detail.trim()) {
-      return { summary: data.detail, fieldErrors };
+    if (isSafeArabicMessage(data?.detail)) {
+      return { summary: data.detail.trim(), fieldErrors };
     }
+
     if (Array.isArray(data?.detail) && data.detail.length > 0) {
-      return {
-        summary: data.detail.map((d) => d.msg || 'بيانات غير صالحة').join('، '),
-        fieldErrors,
-      };
+      const safeMsgs = data.detail
+        .map((d) => d.msg)
+        .filter((m): m is string => isSafeArabicMessage(m));
+      if (safeMsgs.length > 0) {
+        return { summary: safeMsgs.join('، '), fieldErrors };
+      }
     }
-    if (!err.response) {
-      return {
-        summary: 'تعذر الاتصال بالخادم (تأكد من تشغيل Backend على المنفذ 8000)',
-        fieldErrors: [],
-      };
-    }
+
+    return { summary: statusFallbackMessage(status), fieldErrors };
   }
-  if (err instanceof Error) {
-    return { summary: err.message, fieldErrors: [] };
+
+  if (err instanceof Error && isSafeArabicMessage(err.message)) {
+    return { summary: err.message.trim(), fieldErrors: [] };
   }
-  return { summary: 'حدث خطأ غير متوقع، يرجى المحاولة مرة أخرى', fieldErrors: [] };
+
+  return {
+    summary: 'حدث خلل غير متوقع، يرجى المحاولة مرة أخرى.',
+    fieldErrors: [],
+  };
 }

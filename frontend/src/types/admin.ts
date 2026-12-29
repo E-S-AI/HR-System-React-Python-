@@ -27,6 +27,45 @@ export interface PasswordReset {
   new_password: string;
 }
 
+export interface PhoneUpdatePayload {
+  phone_number: string;
+  sync_employee_phone?: boolean;
+}
+
+export interface UserDeleteResult {
+  id: number;
+  mode: 'hard_deleted' | 'archived_unlinked';
+  message: string;
+}
+
+export interface BulkUserCreateRequest {
+  password_mode: 'shared' | 'random';
+  shared_password?: string | null;
+  governorate_code?: string | null;
+  org_unit_id?: number | null;
+  include_sub_units?: boolean;
+  limit?: number;
+  dry_run?: boolean;
+}
+
+export interface BulkSkippedItem {
+  employee_id: number;
+  employee_code?: string | null;
+  full_name: string;
+  phone_number?: string | null;
+  reason: string;
+}
+
+export interface BulkUserCreateResult {
+  dry_run: boolean;
+  eligible_count: number;
+  created_count: number;
+  skipped_count: number;
+  skipped: BulkSkippedItem[];
+  excel_base64: string | null;
+  filename: string | null;
+}
+
 export interface PinResetResponse {
   static_pin: string;
 }

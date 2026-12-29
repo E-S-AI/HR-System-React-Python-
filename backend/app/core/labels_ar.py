@@ -182,6 +182,10 @@ AUDIT_ACTION_LABELS_AR = {
     "AUTO_REJECT_72H_RUN": "رفض آلي للطلبات المتجاوزة 72 ساعة",
     "EMPLOYEE_CODE_REGENERATE": "إلغاء وإعادة توليد كود موظف",
     "ORG_MANAGER_ASSIGN": "تعيين/تغيير مدير وحدة تنظيمية",
+    "USER_PHONE_CHANGE": "تغيير رقم هاتف حساب",
+    "USER_DELETE": "حذف حساب مستخدم",
+    "USER_BULK_CREATE": "إنشاء حسابات موظفين دفعة واحدة",
+    "LEAVE_EXPORT": "تصدير سجل الإجازات (Excel)",
 }
 
 

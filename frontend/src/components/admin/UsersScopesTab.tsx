@@ -9,8 +9,11 @@ import {
   RefreshCw,
   Search,
   Shield,
+  Download,
+  Phone,
   Trash2,
   User,
+  Users,
   X,
 } from 'lucide-react';
 import { extractErrorMessage, toAsciiDigits } from '../../lib/api';
@@ -24,12 +27,16 @@ import {
   reset2fa,
   resetPassword,
   resetPin,
+  bulkCreateEmployeeAccounts,
+  deleteUserAccount,
+  downloadBase64Excel,
   unlockUser,
+  updateUserPhone,
   updateUserStatus,
 } from '../../services/admin';
 import { fetchEmployees } from '../../services/employees';
 import { fetchOrgUnits, fetchGovernorates } from '../../services/lookups';
-import type { UserRead } from '../../types/admin';
+import type { BulkUserCreateResult, UserRead } from '../../types/admin';
 import type { EmployeeRead } from '../../types/employee';
 import type { OrgUnit, Governorate } from '../../types/org';
 import { useLabels } from '../../context/LabelsContext';
@@ -62,7 +69,7 @@ function normAr(val: string | null | undefined): string {
 
 export function UsersScopesTab() {
   const { getLabel } = useLabels();
-  const { hasRole } = useAuth();
+  const { user: currentUser, hasRole } = useAuth();
   const isAdmin = hasRole('CENTRAL_ADMIN');
 
   const [users, setUsers] = useState<UserRow[]>([]);
@@ -113,11 +120,32 @@ export function UsersScopesTab() {
   const [unlocking, setUnlocking] = useState<number | null>(null);
   const [toggling, setToggling] = useState<number | null>(null);
 
+  // Edit phone modal
+  const [phoneModalUser, setPhoneModalUser] = useState<UserRow | null>(null);
+  const [editPhoneValue, setEditPhoneValue] = useState('');
+  const [syncEmployeePhone, setSyncEmployeePhone] = useState(true);
+  const [savingPhone, setSavingPhone] = useState(false);
+
+  // Delete user modal
+  const [deleteModalUser, setDeleteModalUser] = useState<UserRow | null>(null);
+  const [deletingUser, setDeletingUser] = useState(false);
+
+  // Bulk create modal
+  const [showBulkModal, setShowBulkModal] = useState(false);
+  const [bulkPasswordMode, setBulkPasswordMode] = useState<'random' | 'shared'>('random');
+  const [bulkSharedPassword, setBulkSharedPassword] = useState('');
+  const [bulkGov, setBulkGov] = useState('');
+  const [bulkOrgUnit, setBulkOrgUnit] = useState('');
+  const [bulkIncludeSub, setBulkIncludeSub] = useState(true);
+  const [bulkLimit, setBulkLimit] = useState(500);
+  const [bulkRunning, setBulkRunning] = useState(false);
+  const [bulkResult, setBulkResult] = useState<BulkUserCreateResult | null>(null);
+
   const loadUsers = useCallback(async () => {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const u = await fetchUsers(0, 200);
+      const u = await fetchUsers(0, 500);
       setUsers(u);
     } catch (err) {
       setErrorMsg(extractErrorMessage(err).summary);
@@ -439,6 +467,103 @@ export function UsersScopesTab() {
     }
   };
 
+  const openPhoneModal = (u: UserRow) => {
+    setPhoneModalUser(u);
+    setEditPhoneValue(u.phone_number);
+    setSyncEmployeePhone(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+  };
+
+  const handleSavePhone = async () => {
+    if (!phoneModalUser) return;
+    const clean = toAsciiDigits(editPhoneValue).trim();
+    if (clean.length < 7) {
+      setErrorMsg('يرجى إدخال رقم هاتف صالح (7 أرقام على الأقل).');
+      return;
+    }
+    setSavingPhone(true);
+    setErrorMsg(null);
+    try {
+      await updateUserPhone(phoneModalUser.id, {
+        phone_number: clean,
+        sync_employee_phone: syncEmployeePhone,
+      });
+      setSuccessMsg(`تم تحديث رقم الهاتف للحساب (#${phoneModalUser.id}) إلى ${clean} بنجاح.`);
+      setPhoneModalUser(null);
+      await loadUsers();
+    } catch (err) {
+      setErrorMsg(extractErrorMessage(err).summary);
+    } finally {
+      setSavingPhone(false);
+    }
+  };
+
+  const handleConfirmDeleteUser = async () => {
+    if (!deleteModalUser) return;
+    setDeletingUser(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const res = await deleteUserAccount(deleteModalUser.id);
+      setSuccessMsg(res.message);
+      setDeleteModalUser(null);
+      await loadUsers();
+    } catch (err) {
+      setErrorMsg(extractErrorMessage(err).summary);
+    } finally {
+      setDeletingUser(false);
+    }
+  };
+
+  const openBulkModal = () => {
+    setShowBulkModal(true);
+    setBulkPasswordMode('random');
+    setBulkSharedPassword('');
+    setBulkGov('');
+    setBulkOrgUnit('');
+    setBulkIncludeSub(true);
+    setBulkLimit(500);
+    setBulkResult(null);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+  };
+
+  const runBulkCreate = async (dryRun: boolean) => {
+    if (!dryRun && bulkPasswordMode === 'shared' && bulkSharedPassword.trim().length < 8) {
+      setErrorMsg('كلمة المرور الموحدة يجب أن تكون 8 أحرف على الأقل.');
+      return;
+    }
+    setBulkRunning(true);
+    setErrorMsg(null);
+    try {
+      const res = await bulkCreateEmployeeAccounts({
+        password_mode: bulkPasswordMode,
+        shared_password:
+          bulkPasswordMode === 'shared' ? bulkSharedPassword.trim() || null : null,
+        governorate_code: bulkGov || null,
+        org_unit_id: bulkOrgUnit ? Number(bulkOrgUnit) : null,
+        include_sub_units: bulkIncludeSub,
+        limit: bulkLimit,
+        dry_run: dryRun,
+      });
+      setBulkResult(res);
+      if (!dryRun && res.created_count > 0) {
+        if (res.excel_base64) {
+          downloadBase64Excel(res.excel_base64, res.filename || 'bulk_accounts.xlsx');
+        }
+        setSuccessMsg(
+          `تم إنشاء ${res.created_count} حساب موظف بنجاح وتنزيل ملف Excel ببيانات الدخول.`
+        );
+        await loadUsers();
+      }
+    } catch (err) {
+      setErrorMsg(extractErrorMessage(err).summary);
+    } finally {
+      setBulkRunning(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {errorMsg && (
@@ -464,14 +589,24 @@ export function UsersScopesTab() {
               {hasActiveFilter ? ` من أصل ${users.length}` : ''})
             </h3>
           </div>
-          <button
-            type="button"
-            onClick={openCreate}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0B2E25] hover:bg-[#114235] text-[#CEB682] border border-[#BBA168] text-xs font-bold cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            <span>{isAdmin ? 'إضافة مستخدم' : 'إنشاء حساب موظف'}</span>
-          </button>
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={openBulkModal}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#FAF7F0] hover:bg-[#F4EFE2] text-[#0B2E25] border-2 border-[#BBA168] text-xs font-bold cursor-pointer"
+            >
+              <Users className="w-4 h-4 text-[#9E824C]" />
+              <span>إنشاء حسابات دفعة واحدة</span>
+            </button>
+            <button
+              type="button"
+              onClick={openCreate}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0B2E25] hover:bg-[#114235] text-[#CEB682] border border-[#BBA168] text-xs font-bold cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>{isAdmin ? 'إضافة مستخدم' : 'إنشاء حساب موظف'}</span>
+            </button>
+          </div>
         </div>
 
         {/* Search & Filters Bar */}
@@ -507,8 +642,8 @@ export function UsersScopesTab() {
                 <option value="">كل الأدوار</option>
                 <option value="CENTRAL_ADMIN">مسؤول النظام</option>
                 <option value="CENTRAL_HR">موارد بشرية مركزية</option>
-                <option value="MANAGER">مدير وحدة / موافق مباشر</option>
                 <option value="DIRECTORATE_HR">موارد بشرية فرعية</option>
+                <option value="MANAGER">مدير وحدة / موافق مباشر</option>
                 <option value="EMPLOYEE">موظف</option>
               </select>
             </div>
@@ -643,6 +778,14 @@ export function UsersScopesTab() {
                           )}
                           <button
                             type="button"
+                            onClick={() => openPhoneModal(u)}
+                            className="px-1.5 py-1 rounded bg-teal-700 text-white text-[10px] font-bold hover:bg-teal-800 cursor-pointer"
+                            title="تغيير رقم الهاتف"
+                          >
+                            <Phone className="w-3 h-3 inline" />
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => {
                               setActionUser(u.id);
                               setShowPasswordReset(true);
@@ -701,6 +844,19 @@ export function UsersScopesTab() {
                               <LockOpen className="w-3 h-3 inline" />
                             )}
                           </button>
+                          {currentUser?.id !== u.id && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDeleteModalUser(u);
+                                setErrorMsg(null);
+                              }}
+                              className="px-1.5 py-1 rounded bg-rose-800 text-white text-[10px] font-bold hover:bg-rose-900 cursor-pointer"
+                              title="حذف الحساب"
+                            >
+                              <Trash2 className="w-3 h-3 inline" />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -1147,6 +1303,390 @@ export function UsersScopesTab() {
               >
                 {creating ? 'جاري الحفظ...' : 'حفظ'}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Change Phone Modal */}
+      {phoneModalUser && (
+        <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-2xl border-2 border-[#BBA168] p-6 max-w-md w-full space-y-4 shadow-xl">
+            <div className="flex items-start justify-between">
+              <div className="flex items-center gap-2">
+                <Phone className="w-4 h-4 text-[#9E824C]" />
+                <h3 className="text-base font-extrabold text-[#0B2E25]">
+                  تغيير رقم هاتف الحساب #{phoneModalUser.id}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPhoneModalUser(null)}
+                className="text-slate-400 hover:text-[#0B2E25] cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-3 rounded-xl bg-[#FAF7F0] border border-[#BBA168]/40 text-xs space-y-1">
+              <div>
+                <span className="text-slate-500">صاحب الحساب: </span>
+                <strong className="text-[#0B2E25]">
+                  {phoneModalUser.employee_name || 'حساب إداري'}
+                </strong>
+              </div>
+              <div>
+                <span className="text-slate-500">الرقم الحالي: </span>
+                <strong className="font-mono" dir="ltr">
+                  {phoneModalUser.phone_number}
+                </strong>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold mb-1.5 text-[#0B2E25]">
+                رقم الهاتف الجديد *
+              </label>
+              <input
+                type="text"
+                dir="ltr"
+                value={editPhoneValue}
+                onChange={(e) => setEditPhoneValue(toAsciiDigits(e.target.value))}
+                placeholder="09XXXXXXXX"
+                className="w-full px-3 py-2 border-2 border-[#BBA168]/40 rounded-xl text-xs font-mono font-bold text-right focus:border-[#0B2E25] focus:outline-none"
+              />
+            </div>
+
+            {phoneModalUser.employee_id && (
+              <label className="flex items-center gap-2 text-xs font-bold text-[#0B2E25] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={syncEmployeePhone}
+                  onChange={(e) => setSyncEmployeePhone(e.target.checked)}
+                  className="accent-[#0B2E25]"
+                />
+                <span>تحديث رقم الهاتف في بطاقة الموظف الذاتية أيضاً</span>
+              </label>
+            )}
+
+            <p className="text-[11px] text-slate-500">
+              ملاحظة: تغيير الرقم لا يُلغي كلمة السر ولا تطبيق Google Authenticator؛ يدخل المستخدم بالرقم الجديد مع نفس كلمة السر والرمز.
+            </p>
+
+            <div className="flex items-center gap-2 justify-end pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setPhoneModalUser(null)}
+                className="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 text-xs font-bold cursor-pointer"
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                disabled={savingPhone}
+                onClick={handleSavePhone}
+                className="px-5 py-2 rounded-xl bg-[#0B2E25] hover:bg-[#114235] text-[#CEB682] border border-[#BBA168] text-xs font-bold disabled:opacity-50 cursor-pointer"
+              >
+                {savingPhone ? 'جاري الحفظ...' : 'حفظ الرقم الجديد'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete User Modal */}
+      {deleteModalUser && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-2xl border-2 border-red-400 p-6 max-w-md w-full space-y-4 shadow-xl">
+            <div className="flex items-start justify-between">
+              <h3 className="text-base font-extrabold text-red-800">
+                تأكيد حذف الحساب #{deleteModalUser.id}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setDeleteModalUser(null)}
+                className="text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-950 space-y-1.5">
+              <div>
+                <strong>الحساب:</strong>{' '}
+                {deleteModalUser.employee_name || 'حساب إداري'} (
+                <span className="font-mono" dir="ltr">
+                  {deleteModalUser.phone_number}
+                </span>
+                )
+              </div>
+              <p className="leading-relaxed">
+                • إذا لم يكن للحساب أي عمليات أو سجلات تاريخية سيتم <strong>حذفه نهائياً</strong> من قاعدة البيانات.
+              </p>
+              <p className="leading-relaxed">
+                • وإذا كان مرتبطاً بسجلات تدقيق أو إجازات سابقة سيتم <strong>حذفه منطقياً وفك ارتباطه بالموظف وتحرير رقم الهاتف</strong> بحيث يمكنك إنشاء حساب جديد للموظف أو إعادة استخدام الرقم.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2 justify-end pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setDeleteModalUser(null)}
+                className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold cursor-pointer"
+              >
+                إلغاء
+              </button>
+              <button
+                type="button"
+                disabled={deletingUser}
+                onClick={handleConfirmDeleteUser}
+                className="px-5 py-2 rounded-xl bg-red-700 hover:bg-red-800 text-white text-xs font-bold disabled:opacity-50 cursor-pointer"
+              >
+                {deletingUser ? 'جاري الحذف...' : 'تأكيد الحذف'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Bulk Create Employee Accounts Modal */}
+      {showBulkModal && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-2xl border-2 border-[#BBA168] w-full max-w-2xl shadow-2xl overflow-hidden max-h-[90vh] flex flex-col">
+            <div className="bg-[#0B2E25] text-[#CEB682] px-5 py-4 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Users className="w-5 h-5" />
+                <h3 className="text-sm font-extrabold">
+                  إنشاء حسابات دفعة واحدة لجميع الموظفين (مع تصدير Excel)
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowBulkModal(false)}
+                className="hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 overflow-y-auto text-xs">
+              <p className="text-slate-600 leading-relaxed">
+                يُنشئ النظام حسابات تلقائياً لجميع الموظفين النشطين على رأس عملهم الذين <strong>ليس لديهم حساب بعد</strong>، ويولّد رمز <strong>PIN</strong> فريداً لكل موظف (ويمنح دور <strong>مدير</strong> تلقائياً لمدراء الوحدات)، ثم يصدّر ملف <strong>Excel</strong> بجميع بيانات الدخول.
+              </p>
+
+              {/* الفلاتر */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-[#FAF7F0] p-3.5 rounded-xl border border-[#BBA168]/40">
+                {isAdmin && (
+                  <div>
+                    <label className="block font-bold text-[#0B2E25] mb-1">
+                      تصفية حسب المحافظة (اختياري)
+                    </label>
+                    <select
+                      value={bulkGov}
+                      onChange={(e) => {
+                        setBulkGov(e.target.value);
+                        setBulkResult(null);
+                      }}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-semibold"
+                    >
+                      <option value="">كل المحافظات</option>
+                      {governorates.map((g) => (
+                        <option key={g.code} value={g.code}>
+                          {g.name_ar} ({g.code})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <div>
+                  <label className="block font-bold text-[#0B2E25] mb-1">
+                    تصفية حسب الوحدة التنظيمية (اختياري)
+                  </label>
+                  <select
+                    value={bulkOrgUnit}
+                    onChange={(e) => {
+                      setBulkOrgUnit(e.target.value);
+                      setBulkResult(null);
+                    }}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-semibold"
+                  >
+                    <option value="">كل الوحدات ضمن نطاقي</option>
+                    {orgUnits.map((ou) => (
+                      <option key={ou.id} value={ou.id}>
+                        {ou.name_ar} ({ou.code})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-bold text-[#0B2E25] mb-1">
+                    طريقة توليد كلمة المرور
+                  </label>
+                  <select
+                    value={bulkPasswordMode}
+                    onChange={(e) =>
+                      setBulkPasswordMode(e.target.value as 'random' | 'shared')
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-bold"
+                  >
+                    <option value="random">كلمة مرور عشوائية مختلفة لكل موظف (موصى به)</option>
+                    <option value="shared">كلمة مرور مبدئية موحّدة لكل الدفعة</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-bold text-[#0B2E25] mb-1">
+                    الحد الأقصى للدفعة الواحدة
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={1000}
+                    value={bulkLimit}
+                    onChange={(e) => setBulkLimit(Number(e.target.value) || 500)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-bold"
+                  />
+                </div>
+
+                {bulkPasswordMode === 'shared' && (
+                  <div className="sm:col-span-2">
+                    <label className="block font-bold text-[#0B2E25] mb-1">
+                      كلمة المرور المبدئية الموحّدة (8 أحرف فأكثر) *
+                    </label>
+                    <input
+                      type="text"
+                      dir="ltr"
+                      value={bulkSharedPassword}
+                      onChange={(e) => setBulkSharedPassword(e.target.value)}
+                      placeholder="مثال: Moad@2026"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-mono font-bold text-right"
+                    />
+                  </div>
+                )}
+
+                {bulkOrgUnit && (
+                  <label className="sm:col-span-2 flex items-center gap-2 font-bold text-[#0B2E25] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={bulkIncludeSub}
+                      onChange={(e) => setBulkIncludeSub(e.target.checked)}
+                      className="accent-[#0B2E25]"
+                    />
+                    <span>شمل جميع الوحدات الفرعية التابعة</span>
+                  </label>
+                )}
+              </div>
+
+              {/* نتيجة المعاينة أو التنفيذ */}
+              {bulkResult && (
+                <div className="space-y-3">
+                  <div
+                    className={`p-3.5 rounded-xl border-2 space-y-2 ${
+                      bulkResult.dry_run
+                        ? 'bg-blue-50 border-blue-300 text-blue-950'
+                        : 'bg-emerald-50 border-emerald-400 text-emerald-950'
+                    }`}
+                  >
+                    <div className="font-extrabold text-sm">
+                      {bulkResult.dry_run
+                        ? 'نتيجة المعاينة (لم يتم الإنشاء بعد):'
+                        : 'اكتمل الإنشاء الجماعي بنجاح:'}
+                    </div>
+                    <div className="flex flex-wrap gap-4 font-bold">
+                      <span>المؤهلون للإنشاء: {bulkResult.eligible_count}</span>
+                      {!bulkResult.dry_run && (
+                        <span>تم إنشاؤهم فعلياً: {bulkResult.created_count}</span>
+                      )}
+                      <span>المتخطّون: {bulkResult.skipped_count}</span>
+                    </div>
+
+                    {!bulkResult.dry_run && bulkResult.excel_base64 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          downloadBase64Excel(
+                            bulkResult.excel_base64!,
+                            bulkResult.filename || 'bulk_accounts.xlsx'
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0B2E25] hover:bg-[#114235] text-[#CEB682] border border-[#BBA168] font-bold cursor-pointer"
+                      >
+                        <Download className="w-4 h-4" />
+                        <span>تنزيل ملف Excel لبيانات الدخول ({bulkResult.filename})</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {bulkResult.skipped.length > 0 && (
+                    <div className="border border-amber-300 rounded-xl overflow-hidden">
+                      <div className="bg-amber-50 px-3 py-2 font-bold text-amber-950">
+                        الموظفون المتخطّون ({bulkResult.skipped_count})
+                      </div>
+                      <div className="max-h-40 overflow-y-auto divide-y divide-amber-100">
+                        {bulkResult.skipped.map((sk) => (
+                          <div
+                            key={sk.employee_id}
+                            className="px-3 py-1.5 flex items-center justify-between gap-2 bg-white"
+                          >
+                            <span className="font-bold text-[#0B2E25]">
+                              {sk.full_name}{' '}
+                              {sk.phone_number && (
+                                <span className="font-mono text-slate-400" dir="ltr">
+                                  ({sk.phone_number})
+                                </span>
+                              )}
+                            </span>
+                            <span className="text-amber-800">{sk.reason}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="flex items-center justify-between gap-2 pt-3 border-t border-slate-100 flex-wrap">
+                <button
+                  type="button"
+                  disabled={bulkRunning}
+                  onClick={() => runBulkCreate(true)}
+                  className="px-4 py-2 rounded-xl bg-[#FAF7F0] hover:bg-[#F4EFE2] text-[#0B2E25] border border-[#BBA168] font-bold disabled:opacity-50 cursor-pointer"
+                >
+                  {bulkRunning ? 'جاري الفحص...' : 'معاينة العدد قبل الإنشاء'}
+                </button>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowBulkModal(false)}
+                    className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 font-bold cursor-pointer"
+                  >
+                    إغلاق
+                  </button>
+                  <button
+                    type="button"
+                    disabled={bulkRunning}
+                    onClick={() => {
+                      if (
+                        !confirm(
+                          'سيتم إنشاء الحسابات فوراً وتنزيل ملف Excel يحتوي على كلمات المرور ورموز PIN (تظهر مرة واحدة فقط). هل تريد المتابعة؟'
+                        )
+                      ) {
+                        return;
+                      }
+                      runBulkCreate(false);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-[#0B2E25] hover:bg-[#114235] text-[#CEB682] border border-[#BBA168] font-bold disabled:opacity-50 cursor-pointer"
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>
+                      {bulkRunning ? 'جاري إنشاء الحسابات...' : 'إنشاء الحسابات وتنزيل Excel'}
+                    </span>
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         </div>

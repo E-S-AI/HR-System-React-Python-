@@ -954,3 +954,192 @@ async def create_hr_decision(
         path.unlink(missing_ok=True)
         raise
     return request_id
+
+# ------------------------------------------------------------------ تصدير سجل الإجازات (للأدمن و HR المركزية فقط)
+async def build_leave_requests_export(
+    db: AsyncSession,
+    actor: User,
+    employee_id: int | None = None,
+    status: str | None = None,
+    leave_type_code: str | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+) -> bytes:
+    """يبني ملف Excel شامل ومصنّف لطلبات الإجازات والمهمات (للمركزية فقط)."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    from app.core.labels_ar import ENTRY_SOURCE_LABELS_AR, STATUS_LABELS_AR
+    from app.services.audit import log_audit
+    from app.services.excel_utils import put_cell, workbook_bytes
+
+    stmt = _base_select()
+    if employee_id:
+        stmt = stmt.where(LeaveRequest.employee_id == employee_id)
+    if status:
+        stmt = stmt.where(LeaveRequest.status == status)
+    if leave_type_code:
+        stmt = stmt.where(LeaveType.code == leave_type_code)
+    if date_from:
+        stmt = stmt.where(LeaveRequest.end_date >= date_from)
+    if date_to:
+        stmt = stmt.where(LeaveRequest.start_date <= date_to)
+
+    raw_rows = (
+        await db.execute(stmt.order_by(LeaveRequest.id.desc()).limit(10000))
+    ).all()
+    reads = await _enrich_reads(db, raw_rows)
+
+    emp_gov_map = {emp.id: (emp.governorate_code or "") for _, _, emp in raw_rows}
+    tz = local_tz()
+
+    def _fmt_dt(dt: datetime | None) -> str:
+        if dt is None:
+            return ""
+        try:
+            return dt.astimezone(tz).strftime("%Y-%m-%d %H:%M")
+        except Exception:
+            return dt.strftime("%Y-%m-%d %H:%M")
+
+    wb = Workbook()
+    header_fill = PatternFill(start_color="0B2E25", end_color="0B2E25", fill_type="solid")
+    header_font = Font(bold=True, color="CEB682")
+    ok_fill = PatternFill(start_color="ECFDF5", end_color="ECFDF5", fill_type="solid")
+    warn_fill = PatternFill(start_color="FEF3C7", end_color="FEF3C7", fill_type="solid")
+    rej_fill = PatternFill(start_color="FDE8E8", end_color="FDE8E8", fill_type="solid")
+
+    def style_sheet(ws, widths: list[int]) -> None:
+        ws.sheet_view.rightToLeft = True
+        ws.freeze_panes = "A2"
+        if ws.max_row >= 1 and ws.max_column >= 1:
+            ws.auto_filter.ref = f"A1:{get_column_letter(ws.max_column)}{ws.max_row}"
+        for idx, w in enumerate(widths, start=1):
+            ws.column_dimensions[get_column_letter(idx)].width = w
+            c = ws.cell(row=1, column=idx)
+            c.fill = header_fill
+            c.font = header_font
+            c.alignment = Alignment(horizontal="center", vertical="center")
+
+    ws = wb.active
+    ws.title = "سجل الإجازات والمهمات"
+    headers = [
+        "رقم الطلب",
+        "الكود الوظيفي",
+        "اسم الموظف",
+        "المحافظة",
+        "الوحدة التنظيمية",
+        "نوع الطلب",
+        "مصدر الإدخال",
+        "تاريخ البداية",
+        "تاريخ النهاية",
+        "وقت البداية",
+        "وقت النهاية",
+        "المدة (أيام)",
+        "المدة (دقائق)",
+        "الحالة",
+        "السبب",
+        "المدير المراجع",
+        "تاريخ قرار المدير",
+        "ملاحظات المدير",
+        "رقم قرار HR",
+        "تاريخ قرار HR",
+        "ملاحظات HR",
+        "تاريخ التقديم",
+    ]
+    for col, h in enumerate(headers, start=1):
+        put_cell(ws, 1, col, h)
+
+    status_counts: dict[str, int] = {}
+    type_counts: dict[str, int] = {}
+
+    for r_idx, item in enumerate(reads, start=2):
+        st_label = STATUS_LABELS_AR.get(item.status, item.status)
+        src_label = ENTRY_SOURCE_LABELS_AR.get(item.entry_source, item.entry_source)
+        status_counts[st_label] = status_counts.get(st_label, 0) + 1
+        type_counts[item.leave_type_name_ar] = type_counts.get(item.leave_type_name_ar, 0) + 1
+
+        vals = [
+            item.id,
+            item.employee_code or "",
+            item.employee_name,
+            emp_gov_map.get(item.employee_id, ""),
+            item.org_unit_name or "",
+            item.leave_type_name_ar,
+            src_label,
+            item.start_date.isoformat(),
+            item.end_date.isoformat(),
+            item.start_time.strftime("%H:%M"),
+            item.end_time.strftime("%H:%M"),
+            item.duration_days,
+            item.duration_minutes,
+            st_label,
+            item.reason or "",
+            item.manager_reviewer_name or "",
+            _fmt_dt(item.manager_action_at),
+            item.manager_notes or "",
+            item.hr_decision_number or "",
+            _fmt_dt(item.hr_action_at),
+            item.hr_notes or "",
+            _fmt_dt(item.created_at),
+        ]
+        fill = (
+            ok_fill
+            if item.status == "APPROVED"
+            else rej_fill
+            if "REJECT" in item.status
+            else warn_fill
+            if "PENDING" in item.status or "AWAIT" in item.status
+            else None
+        )
+        for c_idx, v in enumerate(vals, start=1):
+            c = put_cell(ws, r_idx, c_idx, v)
+            if fill is not None and c_idx == 14:
+                c.fill = fill
+
+    style_sheet(
+        ws,
+        [12, 16, 26, 12, 28, 16, 18, 13, 13, 11, 11, 12, 13, 24, 28, 22, 17, 24, 15, 17, 24, 17],
+    )
+
+    # الورقة 2: ملخص الإجازات
+    ws_sum = wb.create_sheet("ملخص الإجازات")
+    put_cell(ws_sum, 1, 1, "التصنيف / البند")
+    put_cell(ws_sum, 1, 2, "العدد")
+    row_i = 2
+    put_cell(ws_sum, row_i, 1, "إجمالي الطلبات المصدّرة").font = Font(bold=True)
+    put_cell(ws_sum, row_i, 2, len(reads)).font = Font(bold=True)
+    row_i += 2
+
+    put_cell(ws_sum, row_i, 1, "التوزيع حسب الحالة").font = Font(bold=True, color="0B2E25")
+    row_i += 1
+    for k, v in sorted(status_counts.items(), key=lambda x: -x[1]):
+        put_cell(ws_sum, row_i, 1, k)
+        put_cell(ws_sum, row_i, 2, v)
+        row_i += 1
+
+    row_i += 1
+    put_cell(ws_sum, row_i, 1, "التوزيع حسب النوع").font = Font(bold=True, color="0B2E25")
+    row_i += 1
+    for k, v in sorted(type_counts.items(), key=lambda x: -x[1]):
+        put_cell(ws_sum, row_i, 1, k)
+        put_cell(ws_sum, row_i, 2, v)
+        row_i += 1
+
+    style_sheet(ws_sum, [36, 16])
+
+    log_audit(
+        db,
+        user_id=actor.id,
+        action_type="LEAVE_EXPORT",
+        target_table="leave_requests",
+        new_data={
+            "exported_count": len(reads),
+            "status": status,
+            "leave_type_code": leave_type_code,
+            "date_from": date_from.isoformat() if date_from else None,
+            "date_to": date_to.isoformat() if date_to else None,
+        },
+    )
+    await db.commit()
+    return workbook_bytes(wb)

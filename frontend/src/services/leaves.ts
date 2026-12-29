@@ -100,6 +100,21 @@ export async function fetchLeaveRequestsForHR(
   return res.data;
 }
 
+/** GET /leave-requests/export.xlsx — تصدير الإجازات (الأدمن و HR المركزية فقط) */
+export async function downloadLeaveRequestsExport(
+  params?: LeaveRequestListParams
+): Promise<void> {
+  const res = await api.get<Blob>('/leave-requests/export.xlsx', {
+    params,
+    responseType: 'blob',
+    timeout: 60000,
+  });
+  const filename = extractFilenameFromHeader(
+    res.headers['content-disposition'],
+    `leaves_export_${new Date().toISOString().slice(0, 10)}.xlsx`
+  );
+  triggerBrowserDownload(res.data, filename);
+}
 /**
  * POST /leave-requests/hr-decisions — HR يسجّل إجازة بقرار مباشر
  * multipart/form-data: employee_id, leave_type_code, start_date, end_date,

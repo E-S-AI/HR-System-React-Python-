@@ -11,8 +11,8 @@ from app.services.audit import log_audit
 from app.services.leave_requests import auto_reject_overdue
 
 logger = logging.getLogger(__name__)
-INTERVAL_SECONDS = 600  # كل 10 دقائق
-_SCHEDULER_LOCK_KEY = 8421901  # قفل موحّد بين كل الـ workers
+_MAINT_LOCK_KEY = 8421901  # قفل موحّد للصيانة بين كل الـ workers
+_SYNC_LOCK_KEY = 8421902   # قفل موحّد لمزامنة البصمة بين كل الـ workers
 
 
 async def run_maintenance_once() -> int:
@@ -32,47 +32,79 @@ async def run_maintenance_once() -> int:
         return rejected
 
 
-async def _run_cycle_with_lock(cycle: int) -> None:
+async def _run_maintenance_with_lock() -> None:
     async with SessionLocal() as lock_db:
         acquired = await lock_db.scalar(
-            text("SELECT pg_try_advisory_lock(:k)"), {"k": _SCHEDULER_LOCK_KEY}
+            text("SELECT pg_try_advisory_lock(:k)"), {"k": _MAINT_LOCK_KEY}
         )
         if not acquired:
-            return  # worker آخر ينفذ الدورة حالياً
-
+            return
         try:
             await run_maintenance_once()
-            if (
-                settings.attendance_sync_enabled
-                and settings.attendance_api_token
-                and cycle % 6 == 0
-            ):
-                async with SessionLocal() as db:
-                    res = await sync_from_platform_api(db)
-                    logger.info("Attendance API sync done: %s", res)
         finally:
             await lock_db.execute(
-                text("SELECT pg_advisory_unlock(:k)"), {"k": _SCHEDULER_LOCK_KEY}
+                text("SELECT pg_advisory_unlock(:k)"), {"k": _MAINT_LOCK_KEY}
             )
 
 
-async def _scheduler_loop() -> None:
-    cycle = 0
+async def _run_attendance_sync_with_lock() -> None:
+    if not settings.attendance_sync_enabled or not settings.attendance_api_token:
+        return
+    async with SessionLocal() as lock_db:
+        acquired = await lock_db.scalar(
+            text("SELECT pg_try_advisory_lock(:k)"), {"k": _SYNC_LOCK_KEY}
+        )
+        if not acquired:
+            return
+        try:
+            async with SessionLocal() as db:
+                res = await sync_from_platform_api(db)
+                logger.info("Auto attendance API sync done: %s", res)
+        finally:
+            await lock_db.execute(
+                text("SELECT pg_advisory_unlock(:k)"), {"k": _SYNC_LOCK_KEY}
+            )
+
+
+async def _maintenance_loop() -> None:
     while True:
         try:
-            await _run_cycle_with_lock(cycle)
+            await _run_maintenance_with_lock()
         except Exception:
             logger.exception("Background maintenance cycle failed")
-        cycle += 1
-        await asyncio.sleep(INTERVAL_SECONDS)
+        await asyncio.sleep(600)
+
+
+async def _attendance_sync_loop() -> None:
+    interval_min = max(1, int(settings.attendance_sync_interval_minutes or 10))
+    if settings.attendance_sync_enabled and settings.attendance_api_token:
+        logger.info(
+            "Automatic biometric attendance sync ENABLED (every %d minutes, lookback %d days)",
+            interval_min,
+            settings.attendance_sync_lookback_days,
+        )
+    else:
+        logger.info("Automatic biometric attendance sync disabled (missing token or flag)")
+        return
+
+    # انتظار قصير بعد إقلاع السيرفر ثم تشغيل أول مزامنة تلقائية فوراً
+    await asyncio.sleep(5)
+    while True:
+        try:
+            await _run_attendance_sync_with_lock()
+        except Exception:
+            logger.exception("Automatic attendance sync cycle failed")
+        await asyncio.sleep(interval_min * 60)
 
 
 @contextlib.asynccontextmanager
 async def scheduler_lifespan(app):
-    task = asyncio.create_task(_scheduler_loop())
+    maint_task = asyncio.create_task(_maintenance_loop())
+    sync_task = asyncio.create_task(_attendance_sync_loop())
     try:
         yield
     finally:
-        task.cancel()
+        for t in (maint_task, sync_task):
+            t.cancel()
         with contextlib.suppress(asyncio.CancelledError):
-            await task
+            await asyncio.gather(maint_task, sync_task, return_exceptions=True)

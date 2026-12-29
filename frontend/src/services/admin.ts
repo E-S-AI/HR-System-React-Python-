@@ -3,11 +3,15 @@ import type { ScopeCreate, ScopeRead } from '../types/org';
 import type {
   AuditLogParams,
   AuditLogRead,
+  BulkUserCreateRequest,
+  BulkUserCreateResult,
   PasswordReset,
+  PhoneUpdatePayload,
   PinResetResponse,
   StaffCreate,
   UserCreate,
   UserCreated,
+  UserDeleteResult,
   UserRead,
 } from '../types/admin';
 
@@ -26,6 +30,45 @@ export async function createStaffAccount(payload: StaffCreate): Promise<UserCrea
 export async function fetchUsers(skip = 0, limit = 50): Promise<UserRead[]> {
   const res = await api.get<UserRead[]>('/users', { params: { skip, limit } });
   return res.data;
+}
+
+export async function updateUserPhone(
+  userId: number,
+  payload: PhoneUpdatePayload
+): Promise<UserRead> {
+  const res = await api.patch<UserRead>(`/users/${userId}/phone`, payload);
+  return res.data;
+}
+
+export async function deleteUserAccount(userId: number): Promise<UserDeleteResult> {
+  const res = await api.delete<UserDeleteResult>(`/users/${userId}`);
+  return res.data;
+}
+
+export async function bulkCreateEmployeeAccounts(
+  payload: BulkUserCreateRequest
+): Promise<BulkUserCreateResult> {
+  const res = await api.post<BulkUserCreateResult>('/users/bulk-create', payload);
+  return res.data;
+}
+
+export function downloadBase64Excel(base64: string, filename: string): void {
+  const binary = window.atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  const blob = new Blob([bytes], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+  const url = window.URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.URL.revokeObjectURL(url);
 }
 
 export async function resetPassword(userId: number, payload: PasswordReset): Promise<void> {

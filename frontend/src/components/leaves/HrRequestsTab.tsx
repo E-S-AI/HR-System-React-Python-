@@ -21,6 +21,7 @@ import {
   approveLeaveRequest,
   createHRDirectDecision,
   downloadLeaveRequestPaper,
+  downloadLeaveRequestsExport,
   extractBlobError,
   fetchLeaveRequestDetail,
   fetchLeaveRequestLogs,
@@ -40,8 +41,7 @@ function isTerminalStatus(status: string): boolean {
   const s = (status || '').toUpperCase();
   return (
     s === 'APPROVED' ||
-    s === 'CANCELLED' ||
-    s === 'CANCELED' ||
+    s.includes('CANCEL') ||
     s.includes('REJECT') ||
     s.includes('EXPIRE')
   );
@@ -60,6 +60,7 @@ export function HrRequestsTab({ onChanged }: HrRequestsTabProps) {
   const { getLabel } = useLabels();
   const { hasRole } = useAuth();
   const canExpire = hasRole('CENTRAL_ADMIN');
+  const canExport = hasRole('CENTRAL_ADMIN', 'CENTRAL_HR');
 
   const [items, setItems] = useState<LeaveRequestRead[]>([]);
   const [leaveTypes, setLeaveTypes] = useState<LeaveType[]>([]);
@@ -101,6 +102,7 @@ export function HrRequestsTab({ onChanged }: HrRequestsTabProps) {
   const [hrFile, setHrFile] = useState<File | null>(null);
   const [savingHrDecision, setSavingHrDecision] = useState(false);
   const [expiring, setExpiring] = useState(false);
+  const [exporting, setExporting] = useState(false);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -198,6 +200,26 @@ export function HrRequestsTab({ onChanged }: HrRequestsTabProps) {
       setErrorMsg(extractErrorMessage(err).summary);
     } finally {
       setExpiring(false);
+    }
+  };
+
+  const handleExportExcel = async () => {
+    setExporting(true);
+    setErrorMsg(null);
+    try {
+      const params: Record<string, string | number> = {};
+      if (filterStatus) params.status = filterStatus;
+      if (filterLeaveType) params.leave_type_code = filterLeaveType;
+      if (filterEmployeeId.trim()) params.employee_id = Number(toAsciiDigits(filterEmployeeId.trim()));
+      if (filterDateFrom) params.date_from = filterDateFrom;
+      if (filterDateTo) params.date_to = filterDateTo;
+
+      await downloadLeaveRequestsExport(params);
+      setSuccessMsg('تم تصدير ملف الإجازات (Excel) بنجاح.');
+    } catch (err) {
+      setErrorMsg(await extractBlobError(err));
+    } finally {
+      setExporting(false);
     }
   };
 
@@ -310,8 +332,19 @@ export function HrRequestsTab({ onChanged }: HrRequestsTabProps) {
         </div>
       )}
 
-      {/* HR Direct Decision & Expire buttons */}
+      {/* HR Direct Decision, Export & Expire buttons */}
       <div className="flex justify-end gap-2 flex-wrap">
+        {canExport && (
+          <button
+            type="button"
+            onClick={handleExportExcel}
+            disabled={exporting}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#FAF7F0] hover:bg-[#F4EFE2] text-[#0B2E25] border-2 border-[#BBA168] text-xs font-bold disabled:opacity-50 cursor-pointer"
+          >
+            <Download className="w-4 h-4 text-[#9E824C]" />
+            <span>{exporting ? 'جاري التصدير...' : 'تصدير الإجازات (Excel)'}</span>
+          </button>
+        )}
         {canExpire && (
           <button
             type="button"

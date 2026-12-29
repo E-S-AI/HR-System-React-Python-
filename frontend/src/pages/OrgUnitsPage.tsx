@@ -107,7 +107,10 @@ export function OrgUnitsPage() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // فلاتر وعرض
-  const [viewMode, setViewMode] = useState<'tree' | 'table'>('tree');
+  const [viewMode, setViewMode] = useState<'tree' | 'table' | 'jobs'>('tree');
+  const [quickJobUnitId, setQuickJobUnitId] = useState<string>('');
+  const [quickJobTitle, setQuickJobTitle] = useState('');
+  const [quickJobLoc, setQuickJobLoc] = useState('');
   const [search, setSearch] = useState('');
   const [govFilter, setGovFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
@@ -234,11 +237,35 @@ export function OrgUnitsPage() {
       if (q) {
         const matchName = u.name_ar.toLowerCase().includes(q);
         const matchCode = u.code.toLowerCase().includes(q);
-        if (!matchName && !matchCode) return false;
+        const unitJobs = jobsByUnit.get(u.id) || [];
+        const matchJob = unitJobs.some(
+          (jt) =>
+            jt.title_ar.toLowerCase().includes(q) ||
+            (jt.work_location || '').toLowerCase().includes(q)
+        );
+        if (!matchName && !matchCode && !matchJob) return false;
       }
       return true;
     });
-  }, [units, search, govFilter, statusFilter]);
+  }, [units, search, govFilter, statusFilter, jobsByUnit]);
+
+  const filteredJobTitles = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return jobTitles.filter((jt) => {
+      const unit = unitMap.get(jt.org_unit_id);
+      if (govFilter && unit?.governorate_code !== govFilter) return false;
+      if (statusFilter === 'active' && !jt.is_active) return false;
+      if (statusFilter === 'inactive' && jt.is_active) return false;
+      if (q) {
+        const matchTitle = jt.title_ar.toLowerCase().includes(q);
+        const matchLoc = (jt.work_location || '').toLowerCase().includes(q);
+        const matchUnit = (unit?.name_ar || '').toLowerCase().includes(q);
+        const matchCode = (unit?.code || '').toLowerCase().includes(q);
+        if (!matchTitle && !matchLoc && !matchUnit && !matchCode) return false;
+      }
+      return true;
+    });
+  }, [jobTitles, unitMap, search, govFilter, statusFilter]);
 
   const treeRoots = useMemo(() => {
     const hasActiveFilter = Boolean(search.trim() || govFilter || statusFilter !== 'all');
@@ -429,6 +456,26 @@ export function OrgUnitsPage() {
     }
   };
 
+  const handleQuickAddJobTitle = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin || !quickJobUnitId || !quickJobTitle.trim()) return;
+    setJobError(null);
+    setJobSaving(true);
+    try {
+      await createOrgUnitJobTitle(Number(quickJobUnitId), {
+        title_ar: quickJobTitle.trim(),
+        work_location: quickJobLoc.trim() || null,
+      });
+      setQuickJobTitle('');
+      setQuickJobLoc('');
+      await reloadJobTitles();
+    } catch (err) {
+      setJobError(extractErrorMessage(err).summary);
+    } finally {
+      setJobSaving(false);
+    }
+  };
+
   const handleSaveJobEdit = async (jobId: number) => {
     if (!editingJobTitle.trim()) return;
     setJobError(null);
@@ -533,7 +580,8 @@ export function OrgUnitsPage() {
     const hasChildren = node.children.length > 0;
     const isExpanded = hasFilter || expandedIds.has(node.id);
     const isDirectMatch = !hasFilter || matchedIds.has(node.id);
-    const unitJobsCount = (jobsByUnit.get(node.id) || []).filter((j) => j.is_active).length;
+    const unitActiveJobs = (jobsByUnit.get(node.id) || []).filter((j) => j.is_active);
+    const unitJobsCount = unitActiveJobs.length;
 
     return (
       <div key={node.id} className="select-none">
@@ -670,6 +718,24 @@ export function OrgUnitsPage() {
               </>
             )}
           </div>
+
+          {unitActiveJobs.length > 0 && (
+            <div className="w-full pt-2 mt-1 border-t border-[#BBA168]/20 flex flex-wrap items-center gap-1.5 pr-8">
+              <span className="text-[10px] font-bold text-[#9E824C] ml-1">مسميات العمل:</span>
+              {unitActiveJobs.map((jt) => (
+                <button
+                  key={jt.id}
+                  type="button"
+                  onClick={() => openJobsModal(node)}
+                  title={isAdmin ? 'اضغط لتعديل أو إدارة مسميات الوحدة' : 'عرض مسميات الوحدة'}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[#FAF7F0] hover:bg-[#F4EFE2] text-[#0B2E25] border border-[#BBA168]/45 transition-colors cursor-pointer"
+                >
+                  <Briefcase className="w-2.5 h-2.5 text-[#9E824C] shrink-0" />
+                  <span>{jt.title_ar}</span>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         {hasChildren && isExpanded && (
@@ -825,7 +891,7 @@ export function OrgUnitsPage() {
             <Search className="w-4 h-4 text-[#9E824C] absolute right-3 top-2.5" />
             <input
               type="text"
-              placeholder="بحث باسم الوحدة أو الرمز..."
+              placeholder="بحث باسم الوحدة أو الرمز أو مسمى العمل..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               className="w-full pr-9 pl-3 py-2 rounded-xl border border-slate-300 focus:border-[#0B2E25] focus:ring-2 focus:ring-[#BBA168]/30 outline-none text-xs font-semibold"
@@ -903,6 +969,18 @@ export function OrgUnitsPage() {
               <Table2 className="w-3.5 h-3.5" />
               <span>جدول</span>
             </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('jobs')}
+              className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                viewMode === 'jobs'
+                  ? 'bg-[#0B2E25] text-[#CEB682]'
+                  : 'text-[#0B2E25]/70'
+              }`}
+            >
+              <Briefcase className="w-3.5 h-3.5" />
+              <span>مسميات العمل ({jobTitles.length})</span>
+            </button>
           </div>
         </div>
       </div>
@@ -976,6 +1054,214 @@ export function OrgUnitsPage() {
         <div className="bg-white rounded-2xl border border-[#BBA168]/40 p-12 text-center space-y-2">
           <div className="w-8 h-8 border-4 border-[#BBA168] border-t-[#0B2E25] rounded-full animate-spin mx-auto" />
           <p className="text-xs font-bold text-slate-500">جاري تحميل الهيكل التنظيمي...</p>
+        </div>
+      ) : viewMode === 'jobs' ? (
+        <div className="space-y-4">
+          {jobError && (
+            <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-semibold flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{jobError}</span>
+            </div>
+          )}
+
+          {/* نموذج إضافة مسمى عمل جديد — للأدمن فقط */}
+          {isAdmin && (
+            <form
+              onSubmit={handleQuickAddJobTitle}
+              className="bg-white rounded-2xl border-2 border-[#BBA168]/50 p-4 shadow-xs space-y-3"
+            >
+              <div className="flex items-center gap-2 text-xs font-extrabold text-[#0B2E25]">
+                <Briefcase className="w-4 h-4 text-[#9E824C]" />
+                <span>إضافة مسمى عمل جديد لوحدة تنظيمية (صلاحية الأدمن فقط)</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+                <select
+                  required
+                  value={quickJobUnitId}
+                  onChange={(e) => setQuickJobUnitId(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-slate-300 bg-white focus:border-[#0B2E25] text-xs font-semibold"
+                >
+                  <option value="">— اختر الوحدة التنظيمية * —</option>
+                  {units
+                    .filter((u) => u.is_active)
+                    .map((u) => (
+                      <option key={u.id} value={u.id}>
+                        {'— '.repeat(Math.max(0, u.level_number - 1))}[{u.code}] {u.name_ar}
+                      </option>
+                    ))}
+                </select>
+                <input
+                  type="text"
+                  required
+                  maxLength={200}
+                  placeholder="مسمى العمل *"
+                  value={quickJobTitle}
+                  onChange={(e) => setQuickJobTitle(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-slate-300 bg-white focus:border-[#0B2E25] text-xs font-semibold"
+                />
+                <input
+                  type="text"
+                  maxLength={200}
+                  placeholder="مكان العمل (اختياري)"
+                  value={quickJobLoc}
+                  onChange={(e) => setQuickJobLoc(e.target.value)}
+                  className="px-3 py-2 rounded-xl border border-slate-300 bg-white focus:border-[#0B2E25] text-xs font-semibold"
+                />
+                <button
+                  type="submit"
+                  disabled={jobSaving}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#0B2E25] hover:bg-[#114235] text-[#CEB682] border border-[#BBA168] text-xs font-bold disabled:opacity-50 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>{jobSaving ? 'جاري الإضافة...' : 'إضافة مسمى العمل'}</span>
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* جدول جميع مسميات العمل (تعديل للأدمن فقط — عرض فقط لـ HR المركزية والفرعية) */}
+          <div className="bg-white rounded-2xl border border-[#BBA168]/40 overflow-hidden shadow-xs">
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-right">
+                <thead className="bg-[#0B2E25] text-[#CEB682]">
+                  <tr>
+                    <th className="px-4 py-3 font-bold">مسمى العمل</th>
+                    <th className="px-4 py-3 font-bold">الوحدة التنظيمية</th>
+                    <th className="px-4 py-3 font-bold">مكان العمل</th>
+                    <th className="px-4 py-3 font-bold">المحافظة</th>
+                    <th className="px-4 py-3 font-bold">الحالة</th>
+                    {isAdmin && <th className="px-4 py-3 font-bold text-center">إجراءات</th>}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredJobTitles.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={isAdmin ? 6 : 5}
+                        className="px-4 py-10 text-center text-slate-400 font-semibold"
+                      >
+                        لا توجد مسميات عمل مطابقة.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredJobTitles.map((jt) => {
+                      const unit = unitMap.get(jt.org_unit_id);
+                      const isEditing = editingJobId === jt.id;
+                      return (
+                        <tr key={jt.id} className="hover:bg-[#FAF7F0]/70">
+                          <td className="px-4 py-3 font-bold text-[#0B2E25]">
+                            {isEditing ? (
+                              <input
+                                type="text"
+                                value={editingJobTitle}
+                                onChange={(e) => setEditingJobTitle(e.target.value)}
+                                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold"
+                              />
+                            ) : (
+                              jt.title_ar
+                            )}
+                          </td>
+                          <td className="px-4 py-3 text-slate-700">
+                            {unit ? (
+                              <span>
+                                <span className="font-mono text-[11px] text-[#9E824C] ml-1" dir="ltr">
+                                  [{unit.code}]
+                                </span>
+                                {unit.name_ar}
+                              </span>
+                            ) : (
+                              `#${jt.org_unit_id}`
+                            )}
+                          </td>
+                          <td className="px-4 py-3 text-slate-600">
+                            {isEditing ? (
+                              <input
+                                type="text"
+                                value={editingJobLoc}
+                                onChange={(e) => setEditingJobLoc(e.target.value)}
+                                placeholder="مكان العمل"
+                                className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs"
+                              />
+                            ) : (
+                              jt.work_location || '—'
+                            )}
+                          </td>
+                          <td className="px-4 py-3 text-slate-600">
+                            {unit?.governorate_code
+                              ? govMap.get(unit.governorate_code) || unit.governorate_code
+                              : 'مركزي'}
+                          </td>
+                          <td className="px-4 py-3">
+                            {jt.is_active ? (
+                              <span className="inline-flex items-center gap-1 text-emerald-700 font-bold">
+                                <CheckCircle2 className="w-3.5 h-3.5" /> فعّال
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 text-red-600 font-bold">
+                                <XCircle className="w-3.5 h-3.5" /> موقوف
+                              </span>
+                            )}
+                          </td>
+                          {isAdmin && (
+                            <td className="px-4 py-3 text-center whitespace-nowrap">
+                              {isEditing ? (
+                                <div className="inline-flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={jobSaving}
+                                    onClick={() => handleSaveJobEdit(jt.id)}
+                                    className="px-2.5 py-1 rounded-lg bg-[#0B2E25] text-[#CEB682] font-bold cursor-pointer"
+                                  >
+                                    حفظ
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingJobId(null)}
+                                    className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 font-bold cursor-pointer"
+                                  >
+                                    إلغاء
+                                  </button>
+                                </div>
+                              ) : (
+                                <div className="inline-flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingJobId(jt.id);
+                                      setEditingJobTitle(jt.title_ar);
+                                      setEditingJobLoc(jt.work_location || '');
+                                    }}
+                                    className="px-2.5 py-1 rounded-lg bg-[#FAF7F0] hover:bg-[#F4EFE2] text-[#0B2E25] border border-[#BBA168]/50 font-bold cursor-pointer"
+                                  >
+                                    تعديل
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleToggleJobActive(jt)}
+                                    className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold cursor-pointer"
+                                  >
+                                    {jt.is_active ? 'تعطيل' : 'تفعيل'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteJob(jt)}
+                                    title="حذف المسمى"
+                                    className="p-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              )}
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
         </div>
       ) : filteredFlat.length === 0 ? (
         <div className="bg-white rounded-2xl border border-[#BBA168]/40 p-12 text-center space-y-2">
