@@ -202,7 +202,11 @@ async def import_file(
         raise HTTPException(status_code=422, detail="نوع الملف غير مدعوم، استخدم xlsx أو csv")
 
     with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
-        tmp.write(await file.read())
+        MAX_IMPORT_BYTES = 15 * 1024 * 1024
+        content = await file.read(MAX_IMPORT_BYTES + 1)
+        if len(content) > MAX_IMPORT_BYTES:
+            raise HTTPException(status_code=413, detail="حجم الملف يتجاوز 15 ميغابايت")
+        tmp.write(content)
         tmp_path = Path(tmp.name)
 
     try:

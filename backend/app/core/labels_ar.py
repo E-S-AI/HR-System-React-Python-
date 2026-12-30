@@ -186,6 +186,7 @@ AUDIT_ACTION_LABELS_AR = {
     "USER_DELETE": "حذف حساب مستخدم",
     "USER_BULK_CREATE": "إنشاء حسابات موظفين دفعة واحدة",
     "LEAVE_EXPORT": "تصدير سجل الإجازات (Excel)",
+    "LOGOUT": "تسجيل خروج",
 }
 
 

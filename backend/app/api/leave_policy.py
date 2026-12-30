@@ -13,6 +13,7 @@ from app.models.hr_policy_docs import LeavePolicySetting
 from app.services.audit import log_audit
 from app.services.leave_balances import recalc_year_all_employees
 from app.services.work_schedules import schedule_on
+from app.core.cache import cache_delete_prefix
 
 router = APIRouter(prefix="/leave-policy", tags=["leave-policy"])
 admin_only = require_roles("CENTRAL_ADMIN")
@@ -54,6 +55,7 @@ async def get_or_create_policy(db: AsyncSession) -> LeavePolicySetting:
         pol = LeavePolicySetting(id=1)
         db.add(pol)
         await db.commit()
+        await cache_delete_prefix("leave_policy:")
         await db.refresh(pol)
     return pol
 
@@ -163,6 +165,7 @@ async def update_policy(
         new_data=data.model_dump(),
     )
     await db.commit()
+    await cache_delete_prefix("leave_policy:")
     return await read_policy(db, actor)
 
 
@@ -172,7 +175,7 @@ async def sync_year_balances(
     db: AsyncSession = Depends(get_db),
     actor: User = Depends(admin_only),
 ):
-    """يعيد احتساب دقائق اليوم (مثلاً 480 د) والشرائح لأرصدة السنة المحددة بعد أي قرار جديد."""
+    
     target_year = year or date.today().year
     updated = await recalc_year_all_employees(db, target_year, actor.id)
     return {"year": target_year, "updated_balances": updated}

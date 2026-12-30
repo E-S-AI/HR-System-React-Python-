@@ -93,6 +93,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   };
 
   const logout = () => {
+    const token = localStorage.getItem('hrms_token');
+    if (token) {
+      // نمرّر التوكن مباشرة في الترويسة حتى لا يُمسح قبل إرسال الطلب
+      api
+        .post('/auth/logout', undefined, {
+          headers: { Authorization: `Bearer ${token}` },
+        })
+        .catch(() => {});
+    }
     localStorage.removeItem('hrms_token');
     setUser(null);
   };

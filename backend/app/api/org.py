@@ -3,7 +3,7 @@ from fastapi.responses import Response
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-
+from app.core.cache import cache_delete_prefix
 from app.api.deps import require_roles
 from app.core.database import get_db
 from app.models import OrgUnit, User , Employee
@@ -153,6 +153,7 @@ async def create_unit_job_title(
     db.add(obj)
     try:
         await db.commit()
+        await cache_delete_prefix("org_chain:")
     except IntegrityError:
         await db.rollback()
         raise HTTPException(
@@ -190,6 +191,7 @@ async def update_unit_job_title(
 
     try:
         await db.commit()
+        await cache_delete_prefix("org_chain:")
     except IntegrityError:
         await db.rollback()
         raise HTTPException(
@@ -211,6 +213,7 @@ async def delete_unit_job_title(
         raise HTTPException(status_code=404, detail="المسمى الوظيفي غير موجود")
     await db.delete(obj)
     await db.commit()
+    await cache_delete_prefix("org_chain:")
 
 
 @router.get("/org-units/template")
@@ -235,7 +238,11 @@ async def import_org_units(
 
     suffix = Path(file.filename or "org.xlsx").suffix or ".xlsx"
     with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
-        tmp.write(await file.read())
+        MAX_IMPORT_BYTES = 15 * 1024 * 1024
+        content = await file.read(MAX_IMPORT_BYTES + 1)
+        if len(content) > MAX_IMPORT_BYTES:
+            raise HTTPException(status_code=413, detail="حجم الملف يتجاوز 15 ميغابايت")
+        tmp.write(content)
         tmp_path = Path(tmp.name)
     try:
         return await svc.import_org_units(db, tmp_path)

@@ -1,9 +1,15 @@
+import jwt
 from fastapi import Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.security import decode_access_token
+from app.core.security_store import (
+    get_user_revoked_before,
+    is_token_revoked,
+    token_fingerprint,
+)
 from app.models import User
 from app.services.users import requires_2fa
 
@@ -14,10 +20,42 @@ async def _load(creds: HTTPAuthorizationCredentials | None, db: AsyncSession):
     unauthorized = HTTPException(status_code=401, detail="يجب تسجيل الدخول")
     if creds is None:
         raise unauthorized
-    decoded = decode_access_token(creds.credentials)
+
+    raw_token = creds.credentials
+    decoded = decode_access_token(raw_token)
     if decoded is None:
         raise unauthorized
     user_id, scope = decoded
+
+    # 1) التحقق من إبطال التوكن (بعد تسجيل الخروج)
+    if await is_token_revoked(token_fingerprint(raw_token)):
+        raise HTTPException(
+            status_code=401,
+            detail="انتهت صلاحية الجلسة، يرجى تسجيل الدخول مجدداً",
+        )
+
+    # 2) قراءة jti و iat بعد التحقق من التوقيع في decode_access_token
+    payload: dict = {}
+    try:
+        payload = jwt.decode(raw_token, options={"verify_signature": False})
+    except Exception:
+        payload = {}
+
+    jti = payload.get("jti")
+    if jti and await is_token_revoked(str(jti)):
+        raise HTTPException(
+            status_code=401,
+            detail="انتهت صلاحية الجلسة، يرجى تسجيل الدخول مجدداً",
+        )
+
+    revoked_before = await get_user_revoked_before(user_id)
+    iat = payload.get("iat")
+    if revoked_before and isinstance(iat, (int, float)) and int(iat) <= revoked_before:
+        raise HTTPException(
+            status_code=401,
+            detail="تم تحديث بيانات الأمان، يرجى تسجيل الدخول مجدداً",
+        )
+
     user = await db.get(User, user_id)
     if user is None or not user.is_active:
         raise unauthorized

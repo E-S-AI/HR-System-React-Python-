@@ -1,9 +1,15 @@
-from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.ext.asyncio import AsyncSession
+import time
 
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy.ext.asyncio import AsyncSession
+from app.core.cache import cache_get_json, cache_set_json
 from app.api.deps import get_current_user, get_enrolling_user
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import create_access_token
+from app.core.security_middleware import get_client_ip
+from app.core.security_store import revoke_token, token_fingerprint
 from app.models import Employee, User
 from app.schemas.auth import (
     LoginRequest,
@@ -13,6 +19,7 @@ from app.schemas.auth import (
     TwoFASetupResponse,
 )
 from app.services import twofa
+from app.services.audit import log_audit
 from app.services.auth import authenticate
 
 try:
@@ -21,6 +28,7 @@ except ImportError:
     OrgUnit = None
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+_bearer_optional = HTTPBearer(auto_error=False)
 
 STAFF_ROLES = {"CENTRAL_ADMIN", "CENTRAL_HR", "DIRECTORATE_HR"}
 OTP_PORTAL_ROLES = {"CENTRAL_ADMIN", "CENTRAL_HR", "DIRECTORATE_HR", "MANAGER"}
@@ -58,6 +66,12 @@ async def _resolve_org_info(
     if emp.org_unit_id and OrgUnit is not None:
         chain = []
         curr_id = emp.org_unit_id
+        if emp.org_unit_id and OrgUnit is not None:
+            cache_key = f"org_chain:{emp.org_unit_id}"
+            cached = await cache_get_json(cache_key)
+            if cached is not None:
+                return cached["unit_name"], (level_3 or cached["level_3"])
+            await cache_set_json(cache_key, {"unit_name": unit_name, "level_3": level_3}, ttl_seconds=600)
         for _ in range(10):
             if not curr_id:
                 break
@@ -70,7 +84,6 @@ async def _resolve_org_info(
         if chain:
             unit_name = getattr(chain[0], "name_ar", None) or getattr(chain[0], "name", None)
             if not level_3:
-                # البحث حسب رقم المستوى في الشجرة (إن وجد)، وإلا أخذ المستوى الثالث من الأعلى
                 for u in chain:
                     lvl = getattr(u, "level", None) or getattr(u, "level_number", None)
                     if lvl == 3:
@@ -85,9 +98,19 @@ async def _resolve_org_info(
 
 
 @router.post("/login", response_model=TokenResponse)
-async def login(data: LoginRequest, db: AsyncSession = Depends(get_db)):
+async def login(
+    data: LoginRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    client_ip = get_client_ip(request)
     user, scope = await authenticate(
-        db, data.phone_number.strip(), data.password, data.pin, data.otp
+        db,
+        data.phone_number.strip(),
+        data.password,
+        data.pin,
+        data.otp,
+        client_ip=client_ip,
     )
 
     uses_otp_portal = user.is_super_admin or bool(
@@ -109,6 +132,48 @@ async def login(data: LoginRequest, db: AsyncSession = Depends(get_db)):
         access_token=create_access_token(user.id, scope),
         requires_2fa_enrollment=(scope == "enroll"),
     )
+
+
+@router.post("/logout", status_code=204)
+async def logout(
+    request: Request,
+    creds: HTTPAuthorizationCredentials | None = Depends(_bearer_optional),
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """إبطال توكن الجلسة الحالية فوراً لمنع إعادة استخدامه بعد تسجيل الخروج."""
+    if creds and creds.credentials:
+        raw_tok = creds.credentials
+        ttl = settings.access_token_minutes * 60 + 60
+        try:
+            import jwt
+
+            payload = jwt.decode(
+                raw_tok,
+                settings.secret_key,
+                algorithms=["HS256"],
+                options={"verify_exp": False},
+            )
+            exp = payload.get("exp")
+            if isinstance(exp, (int, float)):
+                ttl = max(60, int(exp - time.time()) + 30)
+            jti = payload.get("jti")
+            if jti:
+                await revoke_token(str(jti), ttl)
+        except Exception:
+            pass
+        await revoke_token(token_fingerprint(raw_tok), ttl)
+
+    log_audit(
+        db,
+        user_id=user.id,
+        action_type="LOGOUT",
+        target_table="users",
+        target_record_id=user.id,
+        new_data={"ip": get_client_ip(request)},
+    )
+    await db.commit()
+    return Response(status_code=204)
 
 
 @router.get("/me", response_model=MeResponse)
